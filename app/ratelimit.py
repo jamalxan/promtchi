@@ -9,7 +9,51 @@ Nega token bucket va nima uchun "har 30 soniyada 1 ta" emas:
   Token bucket burst'ga ruxsat beradi (masalan 10 daqiqada 5 ta), shuning uchun
   real odamlar bloklanmaydi, spam esa baribir to'xtatiladi.
 """
+import ipaddress
+import os
 import time
+
+# Cloudflare edge tarmoqlari (https://www.cloudflare.com/ips-v4 va /ips-v6,
+# 2026-11-12 holatiga). `CF-Connecting-IP` header'iga FAQAT so'rov shu
+# tarmoqlardan kelgan bo'lsa ishoniladi. Cloudflare yangi diapazon qo'shsa —
+# kodga tegmasdan TRUSTED_EDGE_CIDRS (vergul bilan) orqali kengaytiriladi.
+_CLOUDFLARE_CIDRS = (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+    "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+)
+
+
+def parse_networks(items) -> list:
+    """Matnli IP/CIDR ro'yxatini tarmoqlarga aylantiradi (yaroqsizlari tashlanadi)."""
+    nets = []
+    for raw in items:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(raw, strict=False))
+        except ValueError:
+            pass
+    return nets
+
+
+_EDGE_NETS = parse_networks(
+    list(_CLOUDFLARE_CIDRS) + os.getenv("TRUSTED_EDGE_CIDRS", "").split(",")
+)
+
+
+def ip_in_networks(ip: str, nets) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr.version == n.version and addr in n for n in nets)
 
 
 def client_ip(headers, peer_host: str, trust_proxy: bool, hops: int = 1) -> str:
@@ -17,22 +61,32 @@ def client_ip(headers, peer_host: str, trust_proxy: bool, hops: int = 1) -> str:
 
     trust_proxy=False bo'lsa faqat TCP peer IP ishlatiladi (header'lar
     soxtalashtirilishi mumkin, shuning uchun ishonchsiz proxy'da o'qilmaydi).
+
+    trust_proxy=True bo'lganda ham `CF-Connecting-IP` KO'R-KO'RONA o'qilmaydi:
+    origin serverga Cloudflare'ni chetlab to'g'ridan-to'g'ri ulangan odam bu
+    header'ni o'zi yozib yubora oladi — shu bilan IP blokini aylanib o'tar yoki
+    BEGONA (masalan adminning) IP'sini bloklatib qo'yar edi. Shuning uchun
+    avval bizga eng yaqin proxy ko'rgan manzil (X-Forwarded-For'ning o'ngdan
+    `hops`-inchi elementi) olinadi; u Cloudflare tarmog'idan bo'lsagina
+    `CF-Connecting-IP` qabul qilinadi, aks holda o'sha manzilning o'zi mijoz.
     """
-    if trust_proxy:
-        cf = headers.get("cf-connecting-ip")
-        if cf:
-            return cf.strip()
-        xff = headers.get("x-forwarded-for")
-        if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                # o'ngdan `hops`-inchi element — bizga eng yaqin ishonchli proxy'dan keyingisi
-                idx = max(0, len(parts) - hops)
-                return parts[idx] if idx < len(parts) else parts[0]
-        xr = headers.get("x-real-ip")
-        if xr:
-            return xr.strip()
-    return peer_host or "unknown"
+    if not trust_proxy:
+        return peer_host or "unknown"
+
+    edge = ""
+    xff = headers.get("x-forwarded-for")
+    if xff:
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            # o'ngdan `hops`-inchi element — bizga eng yaqin ishonchli proxy'dan keyingisi
+            edge = parts[max(0, len(parts) - hops)]
+    if not edge:
+        edge = (headers.get("x-real-ip") or "").strip() or (peer_host or "")
+
+    cf = (headers.get("cf-connecting-ip") or "").strip()
+    if cf and ip_in_networks(edge, _EDGE_NETS):
+        return cf
+    return edge or "unknown"
 
 
 class TokenBucket:

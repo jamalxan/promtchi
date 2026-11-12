@@ -6,15 +6,17 @@ from datetime import datetime, timedelta, timezone
 import jwt as pyjwt
 
 from app.config import settings
-from app.security import login_limiter
 
 
 def test_correct_login_sets_session_cookie_without_maxage(client, test_password):
     client.cookies.clear()
     r = client.post("/api/auth/login", json={"email": "test@promtchi.local", "password": test_password})
     assert r.status_code == 200
-    set_cookie = r.headers.get("set-cookie", "")
-    assert "admin_session=" in set_cookie
+    # Javobda ikkita cookie bor: sessiya va "ishonchli qurilma" (uzoq muddatli) —
+    # bu yerda faqat sessiyanikini tekshiramiz.
+    session_cookies = [c for c in r.headers.get_list("set-cookie") if c.startswith("admin_session=")]
+    assert len(session_cookies) == 1
+    set_cookie = session_cookies[0]
     assert "max-age" not in set_cookie.lower()
     assert "expires" not in set_cookie.lower()
     assert "httponly" in set_cookie.lower()
@@ -71,12 +73,13 @@ def test_idle_timeout_token_rejected(client):
     client.cookies.clear()
 
 
-def test_login_lockout_after_max_attempts(client):
-    login_limiter._b.clear()
+def test_login_lockout_after_second_wrong_password(client, test_password):
+    """1-xato jazosiz, 2-xatodan keyin vaqtinchalik blok — hatto TO'G'RI parol
+    ham blok tugaguncha qabul qilinmaydi (to'liq qoidalar: test_login_guard.py)."""
     client.cookies.clear()
-    for _ in range(5):
+    for _ in range(2):
         r = client.post("/api/auth/login", json={"email": "test@promtchi.local", "password": "wrong"})
         assert r.status_code == 401
-    r = client.post("/api/auth/login", json={"email": "test@promtchi.local", "password": "wrong"})
+    r = client.post("/api/auth/login", json={"email": "test@promtchi.local", "password": test_password})
     assert r.status_code == 429
-    login_limiter._b.clear()  # keyingi testlarga ta'sir qilmasin
+    assert int(r.headers["retry-after"]) > 0

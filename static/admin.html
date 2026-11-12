@@ -589,16 +589,57 @@ async function login() {
       // narsa saqlash shart emas, brauzer o'zi keyingi so'rovlarga qo'shadi.
       $('loginErr').textContent = '';
       showApp();
-    } else if (r.status === 429) {
-      $('loginErr').textContent = "Juda ko'p urinish — birozdan so'ng qayta urining";
     } else {
-      $('loginErr').textContent = "Email yoki parol noto'g'ri";
+      // Server himoyasi (app/loginguard.py): 401 — xato, 403 — IP bloklangan,
+      // 429 — vaqtinchalik blok, 503 — login hamma uchun to'xtatilgan.
+      // Matnni server beradi; Retry-After bo'lsa teskari sanoq ko'rsatiladi.
+      const d = await r.json().catch(() => ({}));
+      const fallback = r.status === 401 ? "Email yoki parol noto'g'ri"
+        : r.status === 403 ? "Bu IP manzildan kirish bloklangan"
+        : r.status === 503 ? "Login vaqtincha to'xtatilgan"
+        : "Juda ko'p urinish — birozdan so'ng qayta urining";
+      const msg = typeof d.detail === 'string' ? d.detail : fallback;
+      const wait = parseInt(r.headers.get('Retry-After') || '0', 10);
+      if (wait > 0) { startLoginCooldown(msg, wait); return; }
+      $('loginErr').textContent = msg;
     }
   } catch (e) {
     $('loginErr').textContent = "Server bilan aloqa yo'q";
   } finally {
-    btn.disabled = false;
+    if (!_loginCooldown) btn.disabled = false;
   }
+}
+
+/* Blok paytida tugma o'chiriladi va qolgan vaqt ko'rsatiladi — foydalanuvchi
+   bosaverib blok muddatini uzaytirib yubormasin. */
+let _loginCooldown = null;
+function fmtWait(s) {
+  if (s >= 3600) return Math.ceil(s / 3600) + ' soat';
+  if (s >= 60) return Math.ceil(s / 60) + ' daqiqa';
+  return s + ' soniya';
+}
+function startLoginCooldown(msg, seconds) {
+  const btn = $('loginBtn'), err = $('loginErr');
+  const until = Date.now() + seconds * 1000;
+  clearInterval(_loginCooldown);
+  btn.disabled = true;
+  btn.style.opacity = '.45';
+  btn.style.cursor = 'not-allowed';
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    if (left <= 0) {
+      clearInterval(_loginCooldown);
+      _loginCooldown = null;
+      btn.disabled = false;
+      btn.style.opacity = '';
+      btn.style.cursor = '';
+      err.textContent = '';
+      return;
+    }
+    err.textContent = msg + ' (qoldi: ' + fmtWait(left) + ')';
+  };
+  _loginCooldown = setInterval(tick, 1000);
+  tick();
 }
 
 async function logout() {
@@ -2947,6 +2988,11 @@ function renderSettings() {
 
     ${adminAccountsCard}
     ${telegramCard}
+    ${superAdmin ? `
+    <div class="edit-card" style="max-width:500px;margin-top:1rem">
+      <div class="card-hd"><span class="num">LOGIN HIMOYASI</span></div>
+      <div id="guardBox" style="font-size:.88rem;opacity:.6">Yuklanmoqda...</div>
+    </div>` : ''}
 
     <div class="edit-card" style="max-width:500px;margin-top:1rem">
       <div class="card-hd"><span class="num">TIZIM MA'LUMOTI</span></div>
@@ -2984,6 +3030,80 @@ function renderSettings() {
       <button class="btn btn-coral btn-sm" onclick="resetContent()">↺ Kontentni reset qilish</button>
     </div>
   `;
+  if (superAdmin) loadGuard();
+}
+
+/* ═══ LOGIN HIMOYASI (app/loginguard.py) ═══ */
+let GUARD = null;
+async function loadGuard() {
+  const box = $('guardBox');
+  if (!box) return;
+  try {
+    const r = await apiFetch('/api/admin/login-guard');
+    if (!r.ok) throw new Error('bad status');
+    GUARD = await r.json();
+  } catch (e) {
+    box.textContent = "Ma'lumotni yuklab bo'lmadi";
+    return;
+  }
+  if (!$('guardBox')) return;  // foydalanuvchi boshqa sahifaga o'tib ketgan
+  const g = GUARD, steps = (g.rules.lock_steps || []).map(fmtWait).join(' → ');
+  const lockdown = g.lockdown.active
+    ? `<div style="font-weight:700;color:var(--coral)">● Login TO'XTATILGAN — yana ${esc(fmtWait(g.lockdown.retry_after))}</div>
+       <button class="btn btn-outline btn-sm" style="margin-top:.6rem" onclick="guardLift()">🔓 Loginni hozir ochish</button>`
+    : `<div style="font-weight:700;color:var(--green)">● Login ochiq</div>`;
+  const row = (title, sub, onclick) => `
+    <div style="display:flex;align-items:center;gap:.6rem;padding:.5rem 0;border-top:1px solid rgba(11,11,14,.08)">
+      <div style="flex:1;min-width:0">
+        <div style="font-family:var(--mono);font-size:.84rem;word-break:break-all">${title}</div>
+        <div style="font-size:.76rem;opacity:.6;word-break:break-all">${sub}</div>
+      </div>
+      <button class="btn btn-outline btn-sm" onclick="${onclick}">Ochish</button>
+    </div>`;
+  const locks = g.locks.map((l, i) => row(
+    esc(l.label), `${l.fails} ta xato · yana ${esc(fmtWait(l.retry_after))}`, `guardUnlock(${i})`)).join('');
+  const bans = g.bans.map((b, i) => row(
+    esc(b.ip), `${esc(b.email || '—')} · ${esc(formatDate(b.created_at))}`, `guardUnban(${i})`)).join('');
+  box.style.opacity = '1';
+  box.innerHTML = `
+    ${lockdown}
+    <p style="font-size:.8rem;opacity:.6;margin:.7rem 0 0">
+      Admin bo'lmagan email bilan urinish — IP umrbod bloklanadi. Noto'g'ri parol: 2-xatodan boshlab ${esc(steps)}.
+      ${g.rules.shield_window / 60} daqiqada ${g.rules.shield_ips} ta turli IP'dan xato urinish kelsa login hamma uchun to'xtatiladi
+      (avval shu brauzerdan kirgan adminlar bundan mustasno).
+    </p>
+    <div style="font-weight:600;margin-top:1rem">Vaqtinchalik bloklar (${g.locks.length})</div>
+    ${locks || '<div style="font-size:.84rem;opacity:.6;padding:.4rem 0">Yo&#39;q</div>'}
+    <div style="font-weight:600;margin-top:1rem">Umrbod bloklangan IP'lar (${g.bans_total})</div>
+    ${bans || '<div style="font-size:.84rem;opacity:.6;padding:.4rem 0">Yo&#39;q</div>'}
+    ${g.bans_total > g.bans.length ? `<div style="font-size:.78rem;opacity:.6;padding:.4rem 0">Oxirgi ${g.bans.length} tasi ko'rsatilgan.</div>` : ''}
+    <div id="guardMsg" style="font-size:.85rem;margin-top:.5rem;font-weight:600"></div>`;
+}
+
+async function guardPost(path, body, okText) {
+  try {
+    const r = await apiFetch(path, { method: 'POST', body: JSON.stringify(body || {}) });
+    if (r.ok) { toast(okText); } else {
+      const d = await r.json().catch(() => ({}));
+      toast(typeof d.detail === 'string' ? d.detail : 'Xatolik yuz berdi', 'error');
+    }
+  } catch (e) { toast("Server bilan aloqa yo'q", 'error'); }
+  loadGuard();
+}
+async function guardUnban(i) {
+  const b = GUARD && GUARD.bans[i];
+  if (!b) return;
+  if (!await confirm('Blokdan chiqarish', `${b.ip} manzili yana login qilib ko'ra oladi. Davom etilsinmi?`, 'Ha, ochish')) return;
+  guardPost('/api/admin/login-guard/unban', { ip: b.ip }, 'Blokdan chiqarildi');
+}
+async function guardUnlock(i) {
+  const l = GUARD && GUARD.locks[i];
+  if (!l) return;
+  guardPost('/api/admin/login-guard/unban', l.key.startsWith('dev:') ? { key: l.key } : { ip: l.key }, 'Blok olib tashlandi');
+}
+async function guardLift() {
+  if (!await confirm('Loginni ochish', "Hujum davom etayotgan bo'lsa, parol sinash yana mumkin bo'ladi. Davom etilsinmi?", 'Ha, ochish')) return;
+  guardPost('/api/admin/login-guard/lift', {}, 'Login ochildi');
 }
 
 /* ═══ HISOB (email/parol) ═══ */

@@ -16,8 +16,17 @@ os.environ["SEARCH_CONSOLE_VERIFICATION"] = ""
 # IndexNow testda O'CHIQ bo'lishi shart — aks holda lifespan haqiqiy
 # api.indexnow.org'ga test URL'larini yuborib yuborardi.
 os.environ["INDEXNOW_KEY"] = ""
-os.environ["LOGIN_MAX_ATTEMPTS"] = "5"
-os.environ["LOGIN_LOCKOUT_SECONDS"] = "900"
+# Login himoyasi (app/loginguard.py) — testlar aniq qiymatlarga tayanadi
+os.environ["LOGIN_LOCK_STEPS"] = "60,900,3600"
+os.environ["LOGIN_LOCK_MAX_SECONDS"] = "86400"
+os.environ["LOGIN_SHIELD_IPS"] = "5"
+os.environ["LOGIN_SHIELD_WINDOW_SECONDS"] = "600"
+os.environ["LOGIN_SHIELD_REQUESTS"] = "40"
+os.environ["LOGIN_SHIELD_SECONDS"] = "900"
+os.environ["LOGIN_GUARD_ALLOW_IPS"] = "45.9.9.0/24"
+# X-Forwarded-For orqali turli mijoz IP'larini taqlid qilish uchun
+os.environ["TRUST_PROXY"] = "true"
+os.environ["PROXY_HOPS"] = "1"
 os.environ["ADMIN_IDLE_TIMEOUT_MINUTES"] = "30"
 os.environ["JWT_EXPIRE_HOURS"] = "12"
 # Lead rate-limit testlarga xalaqit bermasin (ketma-ket POST /api/leads)
@@ -60,6 +69,18 @@ def client(_clean_db):
 @pytest.fixture(scope="session")
 def test_password():
     return TEST_PASSWORD
+
+
+@pytest.fixture(autouse=True)
+def _clean_login_guard(client):
+    """Har testdan oldin login himoyasi holatini (bloklar, xatolar hisobi,
+    qalqon) tozalaydi — bitta testdagi xato urinishlar keyingisini bloklab
+    qo'ymasin."""
+    from app.loginguard import guard
+
+    client.portal.call(guard.wipe)
+    client.cookies.clear()
+    yield
 
 
 @pytest.fixture()

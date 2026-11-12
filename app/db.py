@@ -572,6 +572,34 @@ class AdminToken(Base):
         nullable=False,
     )
 
+class LoginBan(Base):
+    """Admin loginida UMRBOD bloklangan IP (app/loginguard.py).
+
+    `ip` — normallashtirilgan kalit: IPv4 manzilning o'zi, IPv6 uchun /64
+    tarmoq (bitta mijozga odatda butun /64 beriladi — bitta manzilni bloklash
+    hech narsani to'xtatmaydi). `email` — o'sha urinishda kiritilgan (admin
+    bo'lmagan) email, `ua` — brauzer; ikkalasi faqat admin ko'rishi uchun.
+    """
+
+    __tablename__ = "login_bans"
+
+    ip: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(200), default="")
+    ua: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    def as_dict(self) -> dict:
+        return {
+            "ip": self.ip,
+            "email": self.email,
+            "ua": self.ua,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
 class AdminAccount(Base):
     """Admin panelga kira oladigan hisob — har birining o'z paroli bor.
 

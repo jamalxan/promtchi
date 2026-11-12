@@ -89,6 +89,33 @@ Boshqa hech narsa o'zgarmaydi — jadvallar avtomatik yaratiladi.
   hamma bitta IP bo'lib ko'rinadi va rate-limit butun saytni bloklaydi
 - systemd servis yoki Docker bilan doimiy ishlatish tavsiya etiladi
 
+## Login himoyasi (`app/loginguard.py`)
+
+| Holat | Natija |
+| --- | --- |
+| Admin bo'lmagan email bilan kirishga urinish | O'sha IP **umrbod** bloklanadi (bazada saqlanadi) |
+| Admin emaili + noto'g'ri parol | 1-xato jazosiz; 2-xato 1 daqiqa, 3-xato 15 daqiqa, 4-xato 1 soat, keyin har xatoda ikki baravar (24 soatgacha) |
+| 10 daqiqada 5 ta turli IP'dan xato urinish yoki bir daqiqada 3+ IP'dan 40 ta login so'rovi | Login **hamma uchun** 15 daqiqaga to'xtatiladi (takrorlansa 30 daq, 1 soat … 6 soatgacha) |
+
+Avval shu brauzerdan muvaffaqiyatli kirgan admin ("ishonchli qurilma" —
+`admin_device` HttpOnly cookie, 180 kun) IP bloki va to'xtatishdan o'tadi,
+lekin parol baribir so'raladi va xato parol uchun o'z bloki ishlaydi.
+
+Bloklanib qolsangiz:
+
+- admin panel → **Sozlamalar → Login himoyasi** (faqat super admin);
+- Telegram xabaridagi **🔓 Blokdan chiqarish / Loginni ochish** tugmasi
+  (faqat Telegram admin sifatida belgilangan chatda ishlaydi);
+- serverda: `python -m app.loginguard list | unban <ip> | lift`
+  (ishlab turgan server o'zgarishni 10 soniya ichida ilib oladi);
+- doimiy IP'ingiz bo'lsa: `.env` da `LOGIN_GUARD_ALLOW_IPS=1.2.3.4`.
+
+Muhim: himoya mijoz IP'siga tayanadi. Server Cloudflare ortida bo'lsa origin'ni
+faqat [Cloudflare IP'lari](https://www.cloudflare.com/ips/)ga oching (firewall) —
+aks holda origin'ga to'g'ridan-to'g'ri ulangan odam bloklarni aylanib o'tishga
+urinishi mumkin. `TRUST_PROXY=true` bo'lishi shart: Telegram'dagi login
+xabarida IP `127.0.0.1` ko'rinsa, sozlama noto'g'ri.
+
 ## Yuqori yuklama (10 000+ so'rov, 1000+ bir vaqtdagi ariza)
 
 Kod allaqachon shunga mo'ljallangan: kontent va bosh sahifa xotiradan

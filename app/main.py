@@ -93,6 +93,7 @@ from .schemas import (
 from . import backup, crm_api, crm_service, crypto, faq_store, indexnow, pages, seo, services_store
 from . import crm_constants as crm
 from .telegram import bot
+from .loginguard import DEVICE_COOKIE, guard, human, read_device, set_device_cookie
 from .security import (
     BodyLimitMiddleware,
     RateLimitMiddleware,
@@ -100,7 +101,6 @@ from .security import (
     check_lead_limits,
     check_pwreset_limit,
     check_review_limits,
-    login_limiter,
 )
 
 log = logging.getLogger("promtchi")
@@ -448,6 +448,14 @@ async def lifespan(app: FastAPI):
         _bg_tasks.add(t)
         t.add_done_callback(_bg_tasks.discard)
 
+    # ── Login himoyasi (app/loginguard.py) — umrbod bloklar va qalqon holati
+    #    bazadan yuklanadi; boshqa worker/CLI o'zgarishlari davriy ilib olinadi ──
+    await guard.sync(force=True)
+    guard.on_lockdown = _alert_lockdown
+    t = asyncio.create_task(guard.sync_loop())
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
     # ── Zaxira (TZ 20-bo'lim) — faqat SQLite'da va yoqilgan bo'lsa ──
     if settings.BACKUP_ENABLED and settings.is_sqlite:
         t = asyncio.create_task(backup.scheduler_loop())
@@ -654,33 +662,125 @@ async def create_lead(
 
 # ══════════ AUTH ══════════
 
+def _alert_lockdown(seconds: int, reason: str) -> None:
+    """Qalqon yoqilganda (loginguard) — Telegram adminlarga bitta xabar."""
+    bot.queue_text_admins(
+        "🛡 <b>Login vaqtincha TO'XTATILDI</b>\n"
+        f"Sabab: {escape(reason)}\n"
+        f"Muddat: {human(seconds)}\n\n"
+        "Bu vaqt ichida parol umuman tekshirilmaydi. Avval shu brauzerdan kirgan "
+        "adminlar odatdagidek kira oladi.",
+        keyboard={"inline_keyboard": [[{"text": "🔓 Loginni hozir ochish", "callback_data": "lg:lift"}]]},
+    )
+
+
+def _guard_error(blocked: tuple) -> HTTPException:
+    status, msg, retry = blocked
+    return HTTPException(status, msg, headers={"Retry-After": str(retry)} if retry else None)
+
+
 @app.post("/api/auth/login")
 async def login(
     payload: LoginIn, request: Request, response: Response,
     session: AsyncSession = Depends(get_session),
 ):
+    """Kirish. Himoya qoidalari (umrbod IP bloki / vaqtinchalik blok / qalqon)
+    app/loginguard.py'da; bloklangan so'rovlarning ko'pi bu yerga yetib ham
+    kelmaydi (RateLimitMiddleware ularni DB'ga tegmasdan rad etadi)."""
     ip = getattr(request.state, "client_ip", "") or "unknown"
     ua = (request.headers.get("user-agent") or "?")[:180]
     email = payload.email.strip().lower()
-    acc = await check_login(session, email, payload.password)
-    if acc is None:
-        # Token faqat XATO urinishda yeyiladi -> brute-force sekinlashadi,
-        # to'g'ri email/parol bilan kirish esa hech qachon bloklanmaydi.
-        login_limiter.hit(ip)
-        log.warning("Admin login muvaffaqiyatsiz — email=%s ip=%s ua=%s", email, ip, ua)
-        bot.queue_text_admins(
-            f"❌ <b>Muvaffaqiyatsiz kirish urinishi</b>\nEmail: {escape(email)}\nIP: {escape(ip)}\nUA: {escape(ua)}"
-        )
-        raise HTTPException(401, "Email yoki parol noto'g'ri")
+
+    # "Ishonchli qurilma" — middleware cookie imzosini tekshirgan; bu yerda
+    # egasi hali admin ekanini bazadan tasdiqlaymiz. O'chirilgan adminning
+    # cookie'si imtiyoz bermaydi: so'rov oddiy (IP bo'yicha) qoidalarga qaytadi.
+    device = read_device(request.cookies.get(DEVICE_COOKIE))
+    if device is not None and await get_account(session, device["sub"]) is None:
+        device = None
+        blocked = guard.gate(ip, None)
+        if blocked:
+            raise _guard_error(blocked)
+
+    ident = guard.identity(ip, device)
+    if not guard.begin(ident):
+        raise HTTPException(429, "Oldingi urinish hali tekshirilmoqda", headers={"Retry-After": "1"})
+    try:
+        known = await get_account(session, email) is not None
+        acc = await check_login(session, email, payload.password)
+        if acc is None:
+            res = await guard.record_failure(
+                ip, device, unknown_email=not known, email=email, ua=ua
+            )
+            log.warning(
+                "Admin login muvaffaqiyatsiz — email=%s ip=%s natija=%s ua=%s",
+                email, ip, res["action"], ua,
+            )
+            who = f"Email: {escape(email)}\nIP: {escape(ip)}\nUA: {escape(ua)}"
+            if res["action"] == "banned":
+                bot.queue_text_admins(
+                    f"🚫 <b>IP UMRBOD bloklandi</b> — admin bo'lmagan email bilan kirishga urindi\n{who}",
+                    keyboard={"inline_keyboard": [[{
+                        "text": "🔓 Blokdan chiqarish", "callback_data": f"lg:unban:{res['ip']}",
+                    }]]},
+                )
+                raise HTTPException(401, "Email yoki parol noto'g'ri")
+            if res["action"] == "locked":
+                wait = human(res["seconds"])
+                bot.queue_text_admins(
+                    f"❌ <b>Noto'g'ri parol — {res['fails']}-urinish</b>, {wait}ga bloklandi\n{who}"
+                )
+                raise HTTPException(
+                    401, f"Email yoki parol noto'g'ri. Keyingi urinish {wait}dan so'ng mumkin",
+                    headers={"Retry-After": str(res["seconds"])},
+                )
+            bot.queue_text_admins(f"❌ <b>Muvaffaqiyatsiz kirish urinishi</b>\n{who}")
+            raise HTTPException(401, "Email yoki parol noto'g'ri")
+        guard.record_success(ip, device)
+    finally:
+        guard.end(ident)
+
     log.info("Admin login muvaffaqiyatli — email=%s ip=%s ua=%s", acc.email, ip, ua)
     bot.queue_text_admins(
         f"✅ <b>Admin panelga kirildi</b>\nEmail: {escape(acc.email)}\nIP: {escape(ip)}\nUA: {escape(ua)}"
     )
     token = create_token(acc.email)
     set_admin_cookie(response, token)
+    set_device_cookie(response, acc.email, device)
     # JSON'dagi `token` — faqat skript/test uchun qulaylik; admin.html HttpOnly
     # cookie'ga tayanadi (JS undan tokenni o'qiy olmaydi — XSS himoyasi).
     return {"token": token, "expires_hours": settings.JWT_EXPIRE_HOURS}
+
+
+# ── Login himoyasi — boshqaruv (faqat super admin) ──
+
+@app.get("/api/admin/login-guard")
+async def login_guard_state(_: str = Depends(require_primary_admin)):
+    return await guard.snapshot()
+
+
+@app.post("/api/admin/login-guard/unban")
+async def login_guard_unban(payload: dict, email: str = Depends(require_primary_admin)):
+    """Umrbod blokni (va shu IP'ning vaqtinchalik blokini) olib tashlaydi.
+    `key` — vaqtinchalik bloklar ro'yxatidagi kalit (ishonchli qurilma bloki uchun)."""
+    ip = str(payload.get("ip") or "").strip()[:64]
+    key = str(payload.get("key") or "").strip()[:64]
+    if not ip and not key:
+        raise HTTPException(422, "ip yoki key kerak")
+    ok = await guard.unban(ip) if ip else guard.unlock(key)
+    if not ok:
+        raise HTTPException(404, "Bunday blok topilmadi")
+    log.warning("Login himoyasi: %s blokdan chiqarildi — %s", ip or key, email)
+    bot.queue_text_admins(f"🔓 <b>Blokdan chiqarildi</b>: {escape(ip or key)}\nKim: {escape(email)}")
+    return {"ok": True}
+
+
+@app.post("/api/admin/login-guard/lift")
+async def login_guard_lift(email: str = Depends(require_primary_admin)):
+    """Qalqonni qo'lda o'chiradi — login hamma uchun qayta ochiladi."""
+    await guard.lift()
+    log.warning("Login himoyasi: qalqon qo'lda o'chirildi — %s", email)
+    bot.queue_text_admins(f"🔓 <b>Login qayta ochildi</b> (qalqon o'chirildi)\nKim: {escape(email)}")
+    return {"ok": True}
 
 
 @app.post("/api/auth/logout")

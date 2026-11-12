@@ -30,6 +30,7 @@ from . import crm_constants as crm
 from . import crm_service
 from .db import AdminAccount, Lead, SessionLocal, Setting
 from .email import send_email, tg_super_code_email, tg_super_old_confirm_email
+from .loginguard import guard
 
 log = logging.getLogger("promtchi.tg")
 
@@ -210,7 +211,7 @@ class TelegramBot:
         except asyncio.QueueFull:
             log.warning("Telegram navbati to'la — xabar tashlandi")
 
-    def queue_text_admins(self, text: str) -> None:
+    def queue_text_admins(self, text: str, keyboard: dict | None = None) -> None:
         """Sezgir xabarnoma (parol, kirish urinishi, hisob o'zgarishi) — FAQAT
         Telegram admin sifatida belgilangan chatlarga boradi (guruhga emas).
         Hali hech qanday Telegram admin sozlanmagan bo'lsa — eski xatti-harakat
@@ -220,8 +221,13 @@ class TelegramBot:
         targets = self.admin_chat_ids
         if not targets and not self.ready:
             return
+        # Tugma (masalan "Blokdan chiqarish") FAQAT Telegram adminlar sozlangan
+        # bo'lsa biriktiriladi — umumiy guruhga tushadigan xabarda himoyani
+        # o'chiradigan tugma bo'lmasligi kerak.
+        if not targets:
+            keyboard = None
         try:
-            self.queue.put_nowait({"lead_id": None, "text": text, "keyboard": None, "targets": targets or None})
+            self.queue.put_nowait({"lead_id": None, "text": text, "keyboard": keyboard, "targets": targets or None})
         except asyncio.QueueFull:
             log.warning("Telegram navbati to'la — admin xabari tashlandi")
 
@@ -414,6 +420,8 @@ class TelegramBot:
             return await self._handle_super_callback(cq)
         if data.startswith("crmstage:"):
             return await self._handle_crmstage_callback(cq)
+        if data.startswith("lg:"):
+            return await self._handle_guard_callback(cq)
         parts = data.split(":")
         if len(parts) != 3 or parts[0] != "lead":
             await self.call("answerCallbackQuery", {"callback_query_id": cq_id})
@@ -451,6 +459,44 @@ class TelegramBot:
         await self.call("answerCallbackQuery", {
             "callback_query_id": cq_id,
             "text": "✅ Javob berildi deb belgilandi" if new_status == "replied" else "↩️ Yangi deb belgilandi",
+        })
+
+    async def _handle_guard_callback(self, cq: dict) -> None:
+        """Login himoyasi tugmalari: lg:unban:IP va lg:lift (app/loginguard.py).
+
+        Faqat Telegram admin sifatida belgilangan chatda bosilgan tugma qabul
+        qilinadi — xabar boshqa chatga forward qilinsa ham tugma ishlamaydi.
+        """
+        cq_id = cq["id"]
+        data = cq.get("data", "")
+        msg = cq.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        if chat_id is None or str(chat_id) not in self.admin_chat_ids:
+            await self.call("answerCallbackQuery", {
+                "callback_query_id": cq_id, "text": "Ruxsat yo'q", "show_alert": True})
+            return
+        who = cq.get("from", {})
+        who_name = who.get("first_name") or who.get("username") or "admin"
+        if data == "lg:lift":
+            await guard.lift()
+            note = "🔓 Login qayta ochildi"
+        elif data.startswith("lg:unban:"):
+            ip = data[len("lg:unban:"):]
+            ok = await guard.unban(ip)
+            note = f"🔓 {ip} blokdan chiqarildi" if ok else f"{ip} bloklar ro'yxatida yo'q"
+        else:
+            await self.call("answerCallbackQuery", {"callback_query_id": cq_id})
+            return
+        log.warning("Login himoyasi (Telegram): %s — %s (chat %s)", note, who_name, chat_id)
+        await self.call("answerCallbackQuery", {"callback_query_id": cq_id, "text": note})
+        # Tugmani olib tashlaymiz (ikkinchi marta bosilmasin) va kim bajarganini yozamiz
+        await self.call("editMessageReplyMarkup", {
+            "chat_id": chat_id, "message_id": msg.get("message_id"),
+            "reply_markup": {"inline_keyboard": []},
+        })
+        await self.call("sendMessage", {
+            "chat_id": chat_id, "text": f"{note} — {who_name}",
+            "reply_to_message_id": msg.get("message_id"),
         })
 
     async def _handle_crmstage_callback(self, cq: dict) -> None:

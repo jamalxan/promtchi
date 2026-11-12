@@ -6,6 +6,7 @@ tasdiqlay oladi. JWT'ning "sub" maydonida haqiqiy login qilingan email
 saqlanadi (xabarnoma va "o'z emailimga havola yubor" kabi funksiyalar
 uchun kerak).
 """
+import asyncio
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -46,6 +47,7 @@ def create_token(email: str, *, iat: datetime | None = None) -> str:
     idle_deadline = now + timedelta(minutes=settings.ADMIN_IDLE_TIMEOUT_MINUTES)
     absolute_deadline = iat + timedelta(hours=settings.JWT_EXPIRE_HOURS)
     payload = {
+        "typ": "session",
         "sub": email.lower(),
         "iat": iat,
         "exp": min(idle_deadline, absolute_deadline),
@@ -107,7 +109,9 @@ async def check_login(session: AsyncSession, email: str, password: str) -> Admin
     acc = await get_account(session, email)
     if acc is None or not acc.password_hash:
         return None
-    if not _checkpw(password, acc.password_hash):
+    # bcrypt ataylab sekin (~0.2s) — alohida thread'da, aks holda har bir login
+    # urinishi butun saytni (barcha so'rovlarni) shuncha vaqtga to'xtatib turadi.
+    if not await asyncio.to_thread(_checkpw, password, acc.password_hash):
         return None
     return acc
 
@@ -263,6 +267,12 @@ async def require_admin(
     except jwt.ExpiredSignatureError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sessiya muddati tugagan")
     except jwt.InvalidTokenError:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token noto'g'ri")
+
+    # Faqat SESSIYA tokeni. "typ"siz token — shu maydon qo'shilishidan oldin
+    # berilgan eski sessiya (qabul qilinadi, 12 soat ichida o'zi eskiradi);
+    # boshqa har qanday tur (masalan loginguard'ning qurilma belgisi) rad etiladi.
+    if payload.get("typ") not in (None, "session") or "sub" not in payload or "iat" not in payload:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token noto'g'ri")
 
     email = payload["sub"]

@@ -84,9 +84,34 @@ class Settings:
     # yopilganda cookie o'zi o'chadi; refresh/yangi tab/back-forward'da o'chmaydi).
     ADMIN_IDLE_TIMEOUT_MINUTES: int = _int("ADMIN_IDLE_TIMEOUT_MINUTES", 30)
 
-    # Login brute-force himoyasi
-    LOGIN_MAX_ATTEMPTS: int = _int("LOGIN_MAX_ATTEMPTS", 5)
-    LOGIN_LOCKOUT_SECONDS: int = _int("LOGIN_LOCKOUT_SECONDS", 900)
+    # ── Login himoyasi (app/loginguard.py) — uch qatlam ─────────────────────
+    # 1) Admin bo'lmagan email bilan urinish -> o'sha IP UMRBOD bloklanadi.
+    # 2) Admin emaili + noto'g'ri parol -> vaqtinchalik blok. Ro'yxat 2-xatodan
+    #    boshlanadi: 2-xato 60s, 3-xato 15 daqiqa, 4-xato 1 soat; keyingi har
+    #    xatoda muddat ikki baravar oshadi (LOGIN_LOCK_MAX_SECONDS gacha).
+    #    1-xato jazosiz (parolni bir marta adashib yozish odatiy hol).
+    LOGIN_LOCK_STEPS: list = [
+        int(x) for x in os.getenv("LOGIN_LOCK_STEPS", "60,900,3600").split(",") if x.strip().isdigit()
+    ] or [60, 900, 3600]
+    LOGIN_LOCK_MAX_SECONDS: int = _int("LOGIN_LOCK_MAX_SECONDS", 86400)
+    # Shuncha vaqt xatosiz o'tsa xatolar hisobi nolga qaytadi
+    LOGIN_FAIL_RESET_SECONDS: int = _int("LOGIN_FAIL_RESET_SECONDS", 86400)
+    # 3) Qalqon: LOGIN_SHIELD_WINDOW_SECONDS ichida LOGIN_SHIELD_IPS ta TURLI
+    #    IP'dan xato urinish kelsa YOKI bir daqiqada kamida 3 xil IP'dan jami
+    #    LOGIN_SHIELD_REQUESTS ta login so'rovi kelsa — login HAMMA uchun
+    #    LOGIN_SHIELD_SECONDS ga to'xtatiladi (qayta takrorlansa muddat ikki
+    #    baravar, LOGIN_SHIELD_MAX_SECONDS gacha). Avval shu brauzerdan
+    #    muvaffaqiyatli kirgan admin ("ishonchli qurilma") to'xtatilmaydi.
+    LOGIN_SHIELD_IPS: int = _int("LOGIN_SHIELD_IPS", 5)
+    LOGIN_SHIELD_WINDOW_SECONDS: int = _int("LOGIN_SHIELD_WINDOW_SECONDS", 600)
+    LOGIN_SHIELD_REQUESTS: int = _int("LOGIN_SHIELD_REQUESTS", 40)
+    LOGIN_SHIELD_SECONDS: int = _int("LOGIN_SHIELD_SECONDS", 900)
+    LOGIN_SHIELD_MAX_SECONDS: int = _int("LOGIN_SHIELD_MAX_SECONDS", 21600)
+    # Hech qachon bloklanmaydigan va qalqon paytida ham kira oladigan IP/CIDR'lar
+    # (masalan ofisning doimiy IP'si), vergul bilan. Bo'sh — hech kim.
+    LOGIN_GUARD_ALLOW_IPS: str = os.getenv("LOGIN_GUARD_ALLOW_IPS", "")
+    # "Ishonchli qurilma" cookie'si necha kun amal qiladi
+    LOGIN_DEVICE_DAYS: int = _int("LOGIN_DEVICE_DAYS", 180)
 
     # Telegram xabarnoma (ixtiyoriy)
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")

@@ -6,9 +6,11 @@ bir so'rov uchun alohida task group + memory stream ochadi; uchtasi ustma-ust
 funksiya chaqiruvi narxida ishlaydi.
 """
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 
 from .config import settings
+from .loginguard import DEVICE_COOKIE, guard, read_device
 from .ratelimit import MinInterval, TokenBucket, client_ip
 
 # Sayt bitta HTML fayl: inline <style>/<script> va onclick'lar ishlatiladi,
@@ -214,10 +216,9 @@ def check_lead_limits(ip: str) -> tuple[bool, int, str]:
     if not ok:
         return False, retry, "Ariza chegarasiga yetdingiz — birozdan so'ng qayta urining"
     return True, 0, ""
-# Login: token faqat NOTO'G'RI parolda yeyiladi (main.py), middleware faqat tekshiradi
-login_limiter = TokenBucket(
-    settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_LOCKOUT_SECONDS, settings.RATE_LIMIT_MAX_KEYS
-)
+# Login himoyasi (umrbod IP bloki, vaqtinchalik blok, qalqon) — app/loginguard.py.
+# Middleware faqat DARVOZA vazifasini bajaradi; xato urinishni main.py qayd etadi.
+_GUARDED_AUTH_PATHS = ("/api/auth/login", "/api/auth/forgot-password")
 
 # Parol tiklash / email tasdiqlash — haqiqiy email yuborishni ishga tushiradi,
 # shuning uchun qattiqroq: soatiga 3 ta urinish (IP bo'yicha).
@@ -271,13 +272,25 @@ class RateLimitMiddleware:
         # xato to'ldirilgan forma (422) foydalanuvchi limitini yemasligi kerak.
         # Flood'dan yuqoridagi api_limiter himoya qiladi.
 
-        if path == "/api/auth/login" and scope["method"] == "POST":
-            # Faqat tekshiramiz — token noto'g'ri parolda main.py'da yeyiladi,
-            # shuning uchun to'g'ri parol bilan qayta-qayta kirish bloklanmaydi.
-            ok, retry = login_limiter.peek(ip)
-            if not ok:
-                return await self._429(
-                    "Juda ko'p noto'g'ri urinish — vaqtincha bloklandi", retry, scope, receive, send
+        if path in _GUARDED_AUTH_PATHS and scope["method"] == "POST":
+            # DB'ga tegmasdan rad etamiz: bloklangan IP, vaqtinchalik blok yoki
+            # qalqon. "Ishonchli qurilma" cookie'si shu yerda faqat imzosi bo'yicha
+            # tekshiriladi (hisob hali mavjudligini main.py bazadan aniqlaydi).
+            is_login = path == "/api/auth/login"
+            device = read_device(
+                cookie_parser(Headers(scope=scope).get("cookie") or "").get(DEVICE_COOKIE)
+            )
+            blocked = guard.gate(ip, device, count=is_login)
+            await guard.flush()  # qalqon hozir yoqilgan bo'lsa — holati bazaga yozilsin
+            # Parolni tiklash — qutqaruv yo'li: uni faqat umrbod blok to'xtatadi
+            # (vaqtinchalik blok/qalqon paytida ham admin parolini tiklay olsin).
+            if blocked and (is_login or blocked[0] == 403):
+                status, msg, retry = blocked
+                resp = JSONResponse(
+                    {"detail": msg},
+                    status_code=status,
+                    headers={"Retry-After": str(retry)} if retry else None,
                 )
+                return await resp(scope, receive, send)
 
         await self.app(scope, receive, send)
