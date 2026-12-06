@@ -55,7 +55,7 @@ def _asset_v(*names: str) -> str:
     return format(int(stamp), "x")
 
 
-ASSET_V = _asset_v("site.css", "site.js")
+ASSET_V = _asset_v("site.css", "site.js", "winter.js")
 
 
 def _check_lang(lang: str) -> str:
