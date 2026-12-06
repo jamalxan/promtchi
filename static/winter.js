@@ -842,292 +842,419 @@
       }
 
       /* ================= QOR TOZALOVCHI MASHINA (promtchi) =================
-         Yon ko'rinishdagi 1D fizik model (1 m ≈ 55 px):
-         • Pichoq o'tgan ustunlardagi qor (qoldiq 0.6 px'gacha) pichoq oldidagi VALga
+         Real cab-over samosval + old pichoq, yon ko'rinish. Rasm SVG'dan BIR MARTA
+         (3× aniqlikda) tayyorlanadi, har kadr faqat drawImage — tez.
+         Fizika (1D, 1 m ≈ 55 px):
+         • Pichoq o'tgan ustunlardagi qor (qoldiq ~0.5 px) pichoq oldidagi VALga
            qo'shiladi (B, px² — massa saqlanadi).
-         • Val pichoq yuzasi bo'ylab o'raladi; sig'imdan oshgani va tezlikka mos ravishda
-           yuqori labdan yoy bo'ylab otiladi (vx ~ v·1.3, vy ~ √v), mayda zarralarga havo
-           qarshiligi ta'sir qiladi, chang buluti ko'tariladi. Tushgan qor oldinga —
-           yana pichoq ostiga, shu tariqa qor ekrandan surib chiqariladi.
-         • Yuk ortsa mashina sekinlashadi; kuzov "prujina-amortizator" bilan tebranadi
-           (yuk o'zgarishi va motor titrashi).
-         • Orqada tuz sepgich diski aylanadi; tomda 2 ta mayoq "ikki chaqnash" rejimida.
-         Uyum o'rtachasi chegaradan oshsa chiqadi. ?plow=1 — test uchun darhol. */
+         • Val botiq pichoq yuzasi bo'ylab o'raladi; to'lgani va tezlikka mos ravishda
+           yuqori labdan ballistik yoy bo'ylab otiladi (havo qarshiligi bilan),
+           kukun buluti ko'tariladi; tushgan qor yana pichoq oldiga — ekrandan surib chiqariladi.
+         • Yuk ortsa sekinlashadi (≥80% tezlik), kuzov prujina-amortizator bilan tebranadi.
+         • Orqa g'ildiraklar qoldiq qorni orqaga sachratadi, tuz sepgich diski aylanadi,
+           tomda LED mayoq "ikki chaqnash" rejimida yerni sariq yoritadi.
+         ?plow=1 — test uchun darhol. */
       var plow = null, plowChkT = 0, plowEnd = performance.now() - 62000, plowForce = /[?&]plow=1/.test(location.search);
       var spray = [], puffs = [], dust = [], salt = [];
       var BRAND_FONT = (getComputedStyle(document.documentElement).getPropertyValue('--anton') || '').trim() || 'Impact, sans-serif';
-      var G = 600;                       // tortishish, px/s² (9.8 m/s² · ~60 px/m)
+      var SITE_FONT = getComputedStyle(document.body).fontFamily || 'sans-serif';
+      var G = 600;                       // tortishish, px/s²
+      var PR = 3, plowArt = null, artBusy = false;
+
+      function svgImg(svg) {
+        return new Promise(function (res, rej) {
+          var im = new Image(); im.onload = function () { res(im); }; im.onerror = rej;
+          im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        });
+      }
+      // yumshoq qor qatlami (qirralarda ingichkalashadi)
+      function snowPath(x0, x1, y, a0, a1, seed) {
+        var d = 'M' + x0 + ' ' + (y + 0.8);
+        for (var x = x0; x <= x1 + 0.01; x += 1.5) {
+          var e = Math.min(1, (x - x0) / 4, (x1 - x) / 4);
+          var h = (a0 + (a1 - a0) * (0.5 + 0.5 * Math.sin(x * 0.19 + seed)) * (0.75 + 0.25 * Math.sin(x * 0.63 + seed * 3))) * Math.max(0.25, e);
+          d += ' L' + x.toFixed(1) + ' ' + (y - h).toFixed(2);
+        }
+        return '<path d="' + d + ' L' + x1 + ' ' + (y + 0.8) + 'Z" fill="url(#sn)"/>' +
+               '<path d="M' + x0 + ' ' + (y + 0.6) + ' L' + x1 + ' ' + (y + 0.6) + '" stroke="#9fb3c9" stroke-width=".7" opacity=".55"/>';
+      }
+      var SVG_HEAD = '<svg xmlns="http://www.w3.org/2000/svg" width="' + 344 * PR + '" height="' + 160 * PR + '" viewBox="-14 -150 344 160">';
+      var SVG_DEFS = '<defs>' +
+        '<linearGradient id="b" x1="0" y1="-105" x2="0" y2="-42" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#3a3d45"/><stop offset=".14" stop-color="#26282e"/><stop offset=".7" stop-color="#17181c"/><stop offset="1" stop-color="#0e0f12"/></linearGradient>' +
+        '<linearGradient id="c" x1="0" y1="-127" x2="0" y2="-40" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#454952"/><stop offset=".1" stop-color="#2d3036"/><stop offset=".55" stop-color="#1b1c21"/><stop offset="1" stop-color="#0e0f12"/></linearGradient>' +
+        '<linearGradient id="g" x1="220" y1="-118" x2="262" y2="-90" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4b6688"/><stop offset=".42" stop-color="#1b2a40"/><stop offset=".44" stop-color="#2d405c"/><stop offset="1" stop-color="#0a101a"/></linearGradient>' +
+        '<linearGradient id="bl" x1="0" y1="-53" x2="0" y2="-2" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#EEFB8C"/><stop offset=".22" stop-color="#D3EC3C"/><stop offset=".7" stop-color="#AFC72C"/><stop offset="1" stop-color="#6E7E1E"/></linearGradient>' +
+        '<linearGradient id="ch" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5e656e"/><stop offset=".35" stop-color="#e6eaee"/><stop offset=".6" stop-color="#99a1aa"/><stop offset="1" stop-color="#454b53"/></linearGradient>' +
+        '<linearGradient id="chv" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6eaee"/><stop offset=".5" stop-color="#8e959e"/><stop offset="1" stop-color="#4b5159"/></linearGradient>' +
+        '<linearGradient id="al" x1="0" y1="-47" x2="0" y2="-27" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b9bfc6"/><stop offset=".28" stop-color="#eef1f4"/><stop offset=".55" stop-color="#8e959d"/><stop offset="1" stop-color="#565c63"/></linearGradient>' +
+        '<linearGradient id="sn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfdbe9"/></linearGradient>' +
+        '<linearGradient id="spec" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".09"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>' +
+        '<pattern id="chev" width="10" height="6" patternUnits="userSpaceOnUse"><rect width="10" height="6" fill="#D9FF3F"/><path d="M0 6 L5 0 L7.5 0 L2.5 6Z" fill="#101114"/></pattern>' +
+        '</defs>';
+      function plowBodySVG() {
+        var s = SVG_HEAD + SVG_DEFS;
+        // g'ildirak bo'shliqlari (orqasi qorong'i)
+        s += '<rect x="28" y="-44" width="80" height="22" fill="#070708"/><circle cx="250" cy="-18" r="22" fill="#060607"/>';
+        // rama, ressor, baklar
+        s += '<rect x="4" y="-45" width="270" height="11" rx="1.5" fill="#111215"/><rect x="4" y="-45" width="270" height="1.1" fill="#2c2e34"/>' +
+             '<path d="M42 -31 Q68 -24 94 -31" stroke="#25272c" stroke-width="3" fill="none"/>' +
+             '<rect x="112" y="-42" width="22" height="9" rx="4.5" fill="url(#al)" opacity=".7"/>' +
+             '<rect x="140" y="-48" width="50" height="21" rx="7" fill="url(#al)"/><path d="M153 -48v21M177 -48v21" stroke="#3b4046" stroke-width="1.8"/>' +
+             '<rect x="143" y="-44" width="44" height="1" fill="#fff" opacity=".35"/>';
+        // sepgich qutisi (orqa)
+        s += '<path d="M-7 -47 h19 v10 l-4 6 h-11 z" fill="#18191d"/><rect x="-7" y="-47" width="19" height="1" fill="#34373e"/>';
+        // bunker-kuzov
+        s += '<path d="M9 -45 L4 -101 L197 -101 L196 -45 Z" fill="url(#b)"/>';
+        for (var i = 0; i < 8; i++) {
+          var x = 18 + i * 24;
+          s += '<rect x="' + x + '" y="-100" width="3.4" height="54" fill="#2e3138"/><rect x="' + (x + 3.4) + '" y="-100" width="1.1" height="54" fill="#07080a"/>';
+        }
+        s += '<rect x="2" y="-106" width="197" height="6" rx="1" fill="#2c2e34"/><rect x="2" y="-106" width="197" height="1.2" fill="#636871"/>' +
+             '<rect x="6" y="-57" width="190" height="6" fill="url(#chev)"/>' +
+             '<rect x="6" y="-48" width="190" height="3" fill="#0b0c0e"/>' +
+             '<rect x="0.5" y="-104" width="6" height="59" fill="#1b1c20"/><circle cx="3.5" cy="-101" r="1.9" fill="#3d4047"/><circle cx="3.5" cy="-50" r="1.9" fill="#3d4047"/>' +
+             '<rect x="1" y="-64" width="3.4" height="8" rx="1" fill="#6a0d0d"/>' +
+             '<circle cx="62" cy="-46.5" r="1.3" fill="#a5600f"/><circle cx="124" cy="-46.5" r="1.3" fill="#a5600f"/><circle cx="186" cy="-46.5" r="1.3" fill="#a5600f"/>';
+        s += snowPath(2, 199, -106, 1.6, 4.6, 1.3);
+        // kuzov va kabina orasidagi bo'shliq, mo'ri
+        s += '<rect x="196" y="-101" width="8" height="57" fill="#09090b"/>' +
+             '<rect x="196.5" y="-137" width="5" height="93" fill="url(#ch)"/>' +
+             '<rect x="195.6" y="-114" width="6.8" height="32" rx="1.2" fill="url(#ch)"/>';
+        for (var k = 0; k < 7; k++) s += '<rect x="196.2" y="' + (-111 + k * 4) + '" width="5.6" height=".8" fill="#2a2e33" opacity=".7"/>';
+        s += '<path d="M196.5 -137 q0 -4 6.5 -5.2 l.4 3.2 q-3.6 .9 -3.9 2z" fill="#5d636b"/>';
+        // kabina
+        s += '<path d="M203 -40 L203 -119 Q203 -127 211 -127 L259 -127 Q267 -127 269 -119 L272 -100 L275 -62 Q276 -46 278 -40 Z" fill="url(#c)"/>' +
+             '<path d="M205 -124 Q236 -129 267 -122 L268.5 -114 Q236 -120 205 -117Z" fill="url(#spec)"/>' +
+             '<path d="M207 -117 h11 v22 h-11z" fill="url(#g)"/>' +
+             '<path d="M222 -117 L259 -117 Q262.4 -117 262.8 -114 L265.4 -92 L222 -92 Z" fill="url(#g)"/>' +
+             '<path d="M233 -117 L239 -117 L229 -92 L223 -92 L223 -99 Z" fill="#fff" opacity=".09"/>' +
+             '<path d="M243 -92 v-7 q0 -6.5 7.5 -7.2 q7.5 .7 7.5 7.2 v7z" fill="#03060b" opacity=".6"/><circle cx="250.5" cy="-109" r="4.3" fill="#03060b" opacity=".6"/>' +
+             '<path d="M266 -119 L269.6 -119 L272.4 -95 L268.2 -95 Z" fill="#20304a"/>' +
+             '<path d="M220 -119 L263.5 -119 L268.6 -90 L270.6 -47 L220 -47 Z" fill="none" stroke="#06070a" stroke-width="1"/>' +
+             '<path d="M221 -118.2 L262.7 -118.2" stroke="#4a4e57" stroke-width=".5"/>' +
+             '<rect x="252" y="-86" width="9" height="2.3" rx="1.1" fill="url(#chv)"/>' +
+             '<rect x="270.3" y="-80" width="6.4" height="26" fill="#0a0b0d"/>';
+        for (var q = 0; q < 6; q++) s += '<rect x="270.6" y="' + (-78 + q * 4) + '" width="6" height="1.2" fill="#2a2c31"/>';
+        s += '<rect x="270" y="-57" width="7.6" height="9" rx="1.6" fill="#1b1d22"/><rect x="273" y="-55.8" width="4.4" height="6.4" rx="1" fill="#d7dce2"/>' +
+             '<rect x="271" y="-46" width="7" height="2.4" rx=".8" fill="#b86a10"/>';
+        // ko'zgular
+        s += '<path d="M265 -113 L281 -117.5" stroke="#121316" stroke-width="2"/><path d="M266 -101 L281 -104.5" stroke="#121316" stroke-width="1.6"/>' +
+             '<rect x="279.2" y="-125" width="6.6" height="25" rx="2" fill="#141518"/><rect x="284.6" y="-123" width="1.2" height="21" fill="#6a737e"/>';
+        // tom mayog'i asosi
+        s += '<rect x="212" y="-131.5" width="46" height="4.5" rx="1.5" fill="#0f1013"/><rect x="214" y="-137.5" width="42" height="6.2" rx="2.2" fill="#4a3008"/>' +
+             '<rect x="215" y="-137" width="40" height="1.2" fill="#fff" opacity=".18"/>';
+        s += snowPath(204, 212, -127, 1.2, 2.6, 2.4) + snowPath(258, 266, -127, 1, 2.2, 3.1);
+        // itaruvchi rama, gidravlika, pichoq chiroqlari
+        s += '<path d="M276 -46 L297 -44 L297 -19 L281 -19 Z" fill="#141518"/>' +
+             '<path d="M277 -30 L295 -11" stroke="#17181c" stroke-width="5" stroke-linecap="round"/>' +
+             '<path d="M276 -60 L293 -41" stroke="#1b1c20" stroke-width="5" stroke-linecap="round"/><path d="M284.5 -50.5 L294 -39.5" stroke="#c3c9d0" stroke-width="2.1" stroke-linecap="round"/>' +
+             '<path d="M276 -53 Q287 -47 293 -30" stroke="#0a0a0c" stroke-width="1.4" fill="none"/>' +
+             '<path d="M282 -58 L285 -96" stroke="#141518" stroke-width="2.4"/>' +
+             '<rect x="280.5" y="-105" width="12" height="9.5" rx="2.2" fill="#16171b"/><rect x="289.6" y="-103.8" width="3" height="7.2" rx="1" fill="#e9edf2"/>' +
+             '<rect x="282" y="-95.4" width="7" height="2.4" rx=".8" fill="#b86a10"/>';
+        // pichoq
+        s += '<path d="M294 -2 L295 -48 L300.5 -49 L299.5 -2Z" fill="#1a1b1f"/>' +
+             '<path d="M297 -2 L298 -45 Q300 -52.5 308 -53.5 Q317 -53.5 320.5 -47.5 Q307 -31 320.5 -4 L297 -2Z" fill="url(#bl)"/>' +
+             '<path d="M320.5 -47.5 Q307 -31 320.5 -4 L314.5 -4 Q302.5 -28 316.5 -48.5Z" fill="#000" opacity=".2"/>' +
+             '<path d="M299 -46.5 Q301 -51.6 308 -52.6 Q315.5 -52.6 318.6 -48.6" stroke="#F8FFC4" stroke-width="1" fill="none" opacity=".85"/>' +
+             '<path d="M300 -22 l5 -1.2 M301 -15 l7 -.6 M299.5 -31 l3 -1 M302 -9 l4 .4" stroke="#4c5560" stroke-width=".7" opacity=".7"/>' +
+             '<path d="M296 -6.2 L321.5 -6.2 L322.6 -1.4 L296 -1.4Z" fill="#8b929a"/><rect x="296" y="-6.2" width="26" height=".8" fill="#d0d6dc"/>' +
+             '<path d="M300.5 -51 L302.4 -99" stroke="#202227" stroke-width="1.1"/><circle cx="302.5" cy="-100" r="1.9" fill="#FF4B2E"/>';
+        s += snowPath(299, 317, -52.5, 1, 2.6, 4.2);
+        return s + '</svg>';
+      }
+      function plowFrontSVG() {
+        var s = SVG_HEAD + SVG_DEFS;
+        // orqa tandem qanoti
+        s += '<path d="M25 -29 Q25 -42 34 -42 L103 -42 Q112 -42 112 -29 L108.6 -29 Q108.6 -38.4 101.5 -38.4 L35.5 -38.4 Q28.4 -38.4 28.4 -29Z" fill="#111215"/>' +
+             '<rect x="31" y="-42" width="75" height="1" fill="#3a3d44"/>';
+        s += snowPath(30, 106, -42, 1, 2.6, 5.5);
+        // loydon-qopqoqlar
+        s += '<path d="M19.5 -38 h4.4 v34.5 h-4.4z" fill="#0b0b0d"/><rect x="19.5" y="-38" width="4.4" height="1" fill="#2a2c31"/>' +
+             '<path d="M221.5 -36 h3.8 v30 h-3.8z" fill="#0b0b0d"/>';
+        // old qanot
+        s += '<path d="M226 -18 A24 24 0 0 1 274 -18 L270.5 -18 A20.5 20.5 0 0 0 229.5 -18Z" fill="#121316"/>' +
+             '<path d="M227.5 -24 A23 23 0 0 1 272.5 -24" stroke="#3a3d44" stroke-width=".6" fill="none"/>';
+        // zinapoyalar
+        s += '<rect x="205" y="-40" width="2" height="18" fill="#141518"/><rect x="221" y="-40" width="2" height="18" fill="#141518"/>' +
+             '<rect x="204" y="-37" width="20" height="3" rx=".6" fill="url(#chv)"/><rect x="204" y="-26" width="20" height="3" rx=".6" fill="url(#chv)"/>';
+        s += snowPath(205, 222, -37, .6, 1.4, 6.1) + snowPath(205, 222, -26, .6, 1.6, 7.3);
+        return s + '</svg>';
+      }
+      function livery(b) {
+        b.save();
+        b.fillStyle = '#D9FF3F';
+        b.beginPath(); b.moveTo(31, -89); b.lineTo(37, -89); b.lineTo(47, -79); b.lineTo(37, -69); b.lineTo(31, -69); b.lineTo(41, -79); b.closePath(); b.fill();
+        b.fillRect(46, -72.5, 11, 3.5);
+        b.fillStyle = '#EEEEE6'; b.textBaseline = 'alphabetic';
+        b.font = '25px ' + BRAND_FONT; b.fillText('PROMTCHI', 62, -69);
+        b.font = '600 5.6px ' + SITE_FONT; b.fillStyle = 'rgba(238,238,230,.72)';
+        try { b.letterSpacing = '1px'; } catch (e) {}
+        b.fillText('QISHKI XIZMAT  ·  PROMTCHI.UZ', 62.5, -61.6);
+        try { b.letterSpacing = '0px'; } catch (e) {}
+        b.fillStyle = '#D9FF3F'; b.font = '8.5px ' + BRAND_FONT; b.fillText('>_ P-01', 226, -62);
+        b.restore();
+      }
+      function weather(b) {
+        // yo'l kiri va tuz: pastki qismda, faqat mavjud piksellar ustiga (source-atop)
+        b.save(); b.globalCompositeOperation = 'source-atop';
+        var g = b.createLinearGradient(0, -80, 0, -36);
+        g.addColorStop(0, 'rgba(128,118,100,0)'); g.addColorStop(1, 'rgba(128,118,100,.4)');
+        b.fillStyle = g; b.fillRect(-14, -80, 308, 46);
+        for (var i = 0; i < 420; i++) {
+          var x = -10 + Math.random() * 302, y = -36 - Math.pow(Math.random(), 2) * 40;
+          b.fillStyle = 'rgba(' + (140 + Math.random() * 40 | 0) + ',' + (130 + Math.random() * 30 | 0) + ',112,' + (0.12 + Math.random() * 0.28).toFixed(2) + ')';
+          var z = 0.4 + Math.random() * 0.9; b.fillRect(x, y, z, z);
+        }
+        var gb = b.createLinearGradient(0, -24, 0, -2);
+        gb.addColorStop(0, 'rgba(50,52,40,0)'); gb.addColorStop(1, 'rgba(50,52,40,.4)');
+        b.fillStyle = gb; b.fillRect(294, -24, 30, 22);
+        b.restore();
+      }
+      function mkWheel(rear) {
+        var S = 19 * PR, cv = document.createElement('canvas'); cv.width = cv.height = Math.ceil(S * 2);
+        var w = cv.getContext('2d'); w.translate(S, S); w.scale(PR, PR);
+        var T = 6.2832, g = w.createRadialGradient(0, 0, 10, 0, 0, 17.6);
+        g.addColorStop(0, '#2b2c31'); g.addColorStop(0.55, '#18191c'); g.addColorStop(1, '#0b0b0c');
+        w.fillStyle = g; w.beginPath(); w.arc(0, 0, 17.6, 0, T); w.fill();
+        for (var i = 0; i < 30; i++) {
+          w.save(); w.rotate(i / 30 * T);
+          w.fillStyle = '#0d0d0f'; w.fillRect(16.3, -1.15, 2.2, 2.3);
+          if (Math.random() < 0.5) { w.fillStyle = 'rgba(236,242,249,' + (0.45 + Math.random() * 0.4).toFixed(2) + ')'; w.fillRect(17.2, 1.15, 1.2, 1); }
+          w.restore();
+        }
+        w.lineWidth = 0.5; w.strokeStyle = 'rgba(255,255,255,.07)'; w.beginPath(); w.arc(0, 0, 14.6, 0, T); w.stroke();
+        w.lineWidth = 3; w.strokeStyle = 'rgba(150,140,120,.13)'; w.beginPath(); w.arc(0, 0, 16, 0, T); w.stroke();
+        var rg = w.createRadialGradient(-3, -3.5, 1, 0, 0, 11);
+        if (rear) { rg.addColorStop(0, '#9aa1a9'); rg.addColorStop(0.6, '#5b6169'); rg.addColorStop(1, '#2a2e33'); }
+        else { rg.addColorStop(0, '#dde2e7'); rg.addColorStop(0.6, '#8f969e'); rg.addColorStop(1, '#3f444b'); }
+        w.fillStyle = rg; w.beginPath(); w.arc(0, 0, 11, 0, T); w.fill();
+        w.lineWidth = 0.8; w.strokeStyle = '#1e2024'; w.beginPath(); w.arc(0, 0, 10.6, 0, T); w.stroke();
+        w.lineWidth = 0.5; w.strokeStyle = 'rgba(0,0,0,.5)'; w.beginPath(); w.arc(0, 0, 8.3, 0, T); w.stroke();
+        for (var k = 0; k < 8; k++) {
+          var a = k / 8 * T + 0.2; w.save(); w.translate(Math.cos(a) * 6.6, Math.sin(a) * 6.6); w.rotate(a);
+          w.fillStyle = '#08090a'; w.beginPath(); w.ellipse(0, 0, 1.5, 1.05, 0, 0, T); w.fill(); w.restore();
+        }
+        var hg = w.createRadialGradient(-1, -1, 0.5, 0, 0, 4.6);
+        hg.addColorStop(0, '#8a919a'); hg.addColorStop(1, '#2a2e33');
+        w.fillStyle = hg; w.beginPath(); w.arc(0, 0, 4.6, 0, T); w.fill();
+        w.fillStyle = '#d2d7dd';
+        for (var n = 0; n < 10; n++) { var b2 = n / 10 * T; w.beginPath(); w.arc(Math.cos(b2) * 3.6, Math.sin(b2) * 3.6, 0.55, 0, T); w.fill(); }
+        w.fillStyle = '#15161a'; w.beginPath(); w.arc(0, 0, 1.6, 0, T); w.fill();
+        w.lineWidth = 0.45; w.strokeStyle = 'rgba(217,255,63,.8)'; w.beginPath(); w.arc(0, 0, 2.2, 0, T); w.stroke();
+        w.fillStyle = 'rgba(120,110,92,.17)'; w.beginPath(); w.arc(0, 0, 11, 0, T); w.fill();
+        return cv;
+      }
+      function mkBeam() {
+        var L = 420, Hh = 140, cv = document.createElement('canvas'); cv.width = L; cv.height = Hh;
+        var b = cv.getContext('2d');
+        for (var k = 0; k < 7; k++) {
+          var sp = 5 + k * 8, g = b.createLinearGradient(0, 0, L, 0);
+          g.addColorStop(0, 'rgba(255,242,215,.15)'); g.addColorStop(0.45, 'rgba(255,242,215,.05)'); g.addColorStop(1, 'rgba(255,242,215,0)');
+          b.fillStyle = g; b.beginPath();
+          b.moveTo(0, 70 - 1.6); b.lineTo(L, 70 - sp); b.lineTo(L, 70 + sp * 1.2); b.lineTo(0, 70 + 1.6); b.closePath(); b.fill();
+        }
+        return cv;
+      }
+      function mkShadow() {
+        var cv = document.createElement('canvas'); cv.width = cv.height = 64;
+        var b = cv.getContext('2d'), g = b.createRadialGradient(32, 32, 0, 32, 32, 32);
+        g.addColorStop(0, 'rgba(0,0,0,.6)'); g.addColorStop(0.6, 'rgba(0,0,0,.28)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+        b.fillStyle = g; b.fillRect(0, 0, 64, 64); return cv;
+      }
+      function buildPlowArt() {
+        if (plowArt || artBusy) return; artBusy = true;
+        var fp = (document.fonts && document.fonts.load) ? document.fonts.load('25px ' + BRAND_FONT).catch(function () {}) : Promise.resolve();
+        Promise.all([svgImg(plowBodySVG()), svgImg(plowFrontSVG()), fp]).then(function (r) {
+          function sheet(img, deco) {
+            var cv = document.createElement('canvas'); cv.width = 344 * PR; cv.height = 160 * PR;
+            var b = cv.getContext('2d'); b.drawImage(img, 0, 0);
+            b.setTransform(PR, 0, 0, PR, 14 * PR, 150 * PR);
+            if (deco) { livery(b); weather(b); }
+            return cv;
+          }
+          plowArt = { body: sheet(r[0], true), front: sheet(r[1], false), wR: mkWheel(true), wF: mkWheel(false), beam: mkBeam(), sh: mkShadow() };
+        }).catch(function () { artBusy = false; });
+      }
+      setTimeout(function () { idle(buildPlowArt); }, 3000);
+
       function pileAvg() { var s0 = 0; for (var i = 0; i < pile.length; i++) s0 += pile[i]; return s0 / Math.max(1, pile.length); }
       function plowTick(t, dt) {
         if (!plow) {
           if ((loader && !loaderGone) || t - plowChkT < 1000) return;
           plowChkT = t;
+          if (!plowArt) { buildPlowArt(); return; }
           // birinchi marta — ochilgandan ~30 s keyin (qor yetarli bo'lsa); keyin uyum o'sganda
           var avg = pileAvg();
           if (plowForce || (t - plowEnd > 20000 && avg > maxPile * 0.42) || (t - plowEnd > 90000 && avg > maxPile * 0.12)) {
             plowForce = false;
-            var sc = W < 600 ? 0.5 : Math.max(0.62, Math.min(0.9, W / 1600));
-            plow = { x: -260 * sc, s: sc, v: 0, v0: W < 600 ? 85 : 130, dist: 0, B: 0, Bp: 0, bx: -1,
-                     th: 0, om: 0, puffT: 0, saltT: 0, spin: 0, t0: t };
+            var sc = W < 600 ? 0.46 : Math.max(0.6, Math.min(0.92, W / 1560));
+            plow = { x: -340 * sc, s: sc, v: 0, v0: W < 600 ? 85 : 130, dist: 0, B: 0, Bp: 0, bx: -1,
+                     th: 0, om: 0, puffT: 0, saltT: 0, kickT: 0, spin: 0, t0: t };
           }
           return;
         }
         var P = plow, s0 = P.s;
-        // tezlik: tortish kuchi vs val qarshiligi (birinchi tartibli yaqinlashish)
+        // tezlik: tortish kuchi vs val qarshiligi
         var vt = P.v0 * Math.max(0.8, 1 / (1 + P.B / (9000 * s0 * s0)));
         P.v += (vt - P.v) * Math.min(1, dt * 0.9);
         P.x += P.v * dt; P.dist += P.v * dt;
-        // pichoq qirrasi (dunyo koordinatasi)
-        var lip = P.x + 236 * s0;
+        // pichoq qirrasi
+        var lip = P.x + 322 * s0;
         var cEnd = Math.min(pile.length - 1, Math.floor(lip / CELL)), gained = 0;
         for (var c = Math.max(0, P.bx + 1); c <= cEnd; c++) {
-          var res = 0.5 + Math.random() * 0.25;              // yupqa zichlangan qoldiq
+          var res = 0.45 + Math.random() * 0.2;
           if (pile[c] > res) { gained += (pile[c] - res) * CELL; pile[c] = res; }
         }
         P.bx = Math.max(P.bx, cEnd);
         P.B += gained;
-        // val sig'imi: pichoq balandligining ~ yarmi bo'yicha egri uchburchak
-        var bladeH = 62 * s0, cap = bladeH * bladeH * 0.9;
-        var castRate = (0.35 + 1.8 * Math.max(0, P.B - cap) / cap) * (P.v / P.v0);   // 1/s
+        var bladeH = 50 * s0, cap = bladeH * bladeH * 0.9;
+        var castRate = (0.35 + 1.8 * Math.max(0, P.B - cap) / cap) * (P.v / P.v0);
         var cast = Math.min(P.B, P.B * castRate * dt);
         P.B -= cast;
-        // otilgan massa → zarralar (har biri o'z maydonini olib ketadi)
-        var budget = cast;
-        while (budget > 0 && spray.length < 260) {
-          var r = 0.9 + Math.random() * 2.4, a = Math.PI * r * r * 0.9;
+        var budget = cast, sp = Math.sqrt(P.v / P.v0);
+        while (budget > 0 && spray.length < 420) {
+          var r = 0.5 + Math.pow(Math.random(), 2) * 1.9, a = Math.PI * r * r * 2.7;
           budget -= a;
-          var sp = Math.sqrt(P.v / P.v0);
-          spray.push({ x: lip + (2 + Math.random() * 6) * s0, y: H - bladeH * (0.82 + Math.random() * 0.2),
-            vx: P.v * (1.05 + Math.random() * 0.5) + 30 * Math.random(), vy: -(120 + Math.random() * 170) * sp,
-            r: r, m: a, o: 0.9 + Math.random() * 0.1 });
-          if (Math.random() < 0.25 && dust.length < 60)
-            dust.push({ x: lip + 6 * s0, y: H - bladeH, vx: P.v * 0.9 + Math.random() * 40, vy: -20 - Math.random() * 30,
-              r: (8 + Math.random() * 10) * s0, a: 0.16, life: 0 });
+          spray.push({ x: lip - (1 + Math.random() * 5) * s0, y: H - bladeH * (0.86 + Math.random() * 0.18),
+            vx: P.v * (1.0 + Math.random() * 0.55) + 25 * Math.random(), vy: -(110 + Math.random() * 180) * sp,
+            r: r, m: a, o: 0.85 + Math.random() * 0.15 });
+          if (Math.random() < 0.3 && dust.length < 70)
+            dust.push({ x: lip + 4 * s0, y: H - bladeH * 0.9, vx: P.v * 0.8 + Math.random() * 40, vy: -18 - Math.random() * 30,
+              r: (6 + Math.random() * 10) * s0, a: 0.15, life: 0 });
+        }
+        // orqa g'ildiraklar qoldiq qorni sachratadi
+        P.kickT -= dt;
+        while (P.kickT <= 0 && spray.length < 420) {
+          P.kickT += 0.045;
+          spray.push({ x: P.x + (34 + Math.random() * 68) * s0, y: H - 3, vx: -(30 + Math.random() * 60), vy: -(40 + Math.random() * 70),
+            r: 0.4 + Math.random() * 0.7, m: 0.3, o: 0.75 });
         }
         // kuzov tebranishi: θ'' = −kθ − cθ' + yuk o'zgarishi + motor titrashi
         var dB = (P.B - P.Bp) / Math.max(dt, 1e-3); P.Bp = P.B;
-        var acc = -60 * P.th - 7 * P.om - dB * 0.0000025 / (s0 * s0) + (Math.random() - 0.5) * 0.35;
+        var acc = -60 * P.th - 7 * P.om - dB * 0.0000025 / (s0 * s0) + (Math.random() - 0.5) * 0.3;
         P.om += acc * dt; P.th += P.om * dt;
-        P.th = Math.max(-0.03, Math.min(0.03, P.th));
-        // bug' (sovuqda kondensatsiya): tezlanganda ko'proq
+        P.th = Math.max(-0.025, Math.min(0.025, P.th));
+        // mo'ridan bug' (sovuqda kondensatsiya)
         P.puffT -= dt;
         if (P.puffT <= 0) {
-          P.puffT = vt - P.v > 10 ? 0.06 : 0.13;
-          puffs.push({ x: P.x + 126 * s0, y: H - 128 * s0, r: 4 * s0, vx: -10 - Math.random() * 12, vy: -30 - Math.random() * 16, a: 0.3, life: 0 });
+          P.puffT = vt - P.v > 10 ? 0.06 : 0.12;
+          puffs.push({ x: P.x + 201 * s0, y: H - 142 * s0, r: 3 * s0, vx: -8 - Math.random() * 10, vy: -26 - Math.random() * 14, a: 0.26, life: 0 });
         }
         // tuz sepgich
         P.spin += dt * 22;
         P.saltT -= dt;
         while (P.saltT <= 0 && salt.length < 90) {
-          P.saltT += 0.012;
-          var ang = Math.PI + (Math.random() - 0.5) * 1.2;
-          var spd = 120 + Math.random() * 140;
-          salt.push({ x: P.x + 6 * s0, y: H - 20 * s0, vx: Math.cos(ang) * spd + P.v * 0.6, vy: Math.sin(ang) * spd * 0.35 - 30, life: 0 });
+          P.saltT += 0.014;
+          var ang = Math.PI + (Math.random() - 0.5) * 1.2, spd = 110 + Math.random() * 130;
+          salt.push({ x: P.x - 1 * s0, y: H - 31 * s0, vx: Math.cos(ang) * spd + P.v * 0.6, vy: Math.sin(ang) * spd * 0.35 - 25, life: 0 });
         }
         if (P.x > W + 40) { plow = null; plowEnd = t; save(); }
       }
       function drawParticles(dt) {
         var c = cx;
-        // chang buluti
         for (var d = dust.length - 1; d >= 0; d--) {
-          var u = dust[d]; u.life += dt; u.vx *= Math.exp(-dt * 2.2); u.x += (u.vx + wind) * dt; u.y += u.vy * dt; u.r += 22 * dt;
-          var al = u.a * (1 - u.life / 1.4); if (al <= 0) { dust.splice(d, 1); continue; }
+          var u = dust[d]; u.life += dt; u.vx *= Math.exp(-dt * 2.2); u.x += (u.vx + wind) * dt; u.y += u.vy * dt; u.r += 20 * dt;
+          var al = u.a * (1 - u.life / 1.5); if (al <= 0) { dust.splice(d, 1); continue; }
           c.globalAlpha = al; c.drawImage(SPR_SOFT, u.x - u.r, u.y - u.r, u.r * 2, u.r * 2);
         }
         // otilgan qor: ballistik + havo qarshiligi (mayda zarra tezroq sekinlashadi)
         for (var i = spray.length - 1; i >= 0; i--) {
           var p = spray[i], drag = 1.6 / p.r;
-          p.vx += (wind - p.vx) * Math.min(1, drag * 0.18 * dt) ; p.vy += G * dt - p.vy * drag * 0.08 * dt;
+          p.vx += (wind - p.vx) * Math.min(1, drag * 0.18 * dt); p.vy += G * dt - p.vy * drag * 0.08 * dt;
           p.x += p.vx * dt; p.y += p.vy * dt;
           var ci = Math.round(p.x / CELL), g = H - (ci >= 0 && ci < pile.length ? pile[ci] : 0);
           if (p.vy > 0 && p.y >= g) {
-            // massa saqlanadi: tushgan joyga qo'shiladi (ekrandan tashqariga chiqqani yo'qoladi)
             if (ci >= 0 && ci < pile.length) landPile(p.x, p.m / (CELL * 3.5));
             spray.splice(i, 1); continue;
           }
-          if (p.x > W + 60) { spray.splice(i, 1); continue; }
+          if (p.x > W + 60 || p.x < -60) { spray.splice(i, 1); continue; }
           c.globalAlpha = p.o; var ds = p.r * 3;
           c.drawImage(SPR_FLAKE, p.x - ds / 2, p.y - ds / 2, ds, ds);
         }
-        // tuz donalari
         c.fillStyle = 'rgba(225,230,236,.85)';
         for (var k = salt.length - 1; k >= 0; k--) {
           var q = salt[k]; q.life += dt; q.vy += G * dt; q.x += q.vx * dt; q.y += q.vy * dt;
           if (q.y > H - 1 || q.life > 1.2) { salt.splice(k, 1); continue; }
-          c.globalAlpha = 0.8; c.fillRect(q.x, q.y, 1.4, 1.4);
+          c.globalAlpha = 0.75; c.fillRect(q.x, q.y, 1.2, 1.2);
         }
-        // bug'
         for (var j = puffs.length - 1; j >= 0; j--) {
           var f = puffs[j];
-          f.life += dt; f.x += (f.vx + wind * 0.5) * dt; f.y += f.vy * dt; f.r += 15 * dt;
-          var a = f.a * (1 - f.life / 1.7);
+          f.life += dt; f.x += (f.vx + wind * 0.5) * dt; f.y += f.vy * dt; f.r += 13 * dt;
+          var a = f.a * (1 - f.life / 1.8);
           if (a <= 0) { puffs.splice(j, 1); continue; }
-          c.globalAlpha = a;
-          c.drawImage(SPR_SOFT, f.x - f.r * 2, f.y - f.r * 2, f.r * 4, f.r * 4);
+          c.globalAlpha = a; c.drawImage(SPR_SOFT, f.x - f.r * 2, f.y - f.r * 2, f.r * 4, f.r * 4);
         }
         c.globalAlpha = 1;
       }
-      function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
       function lg(c, x0, y0, x1, y1, stops) { var g = c.createLinearGradient(x0, y0, x1, y1); for (var i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]); return g; }
-      function wheel(c, x, y, r, ang) {
-        // shina: protektor tishlari aylanadi
-        c.fillStyle = '#0E0F12'; c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.fill();
-        c.fillStyle = '#1F2126';
-        for (var i = 0; i < 16; i++) {
-          var a = ang + i * 0.3927;
-          c.save(); c.translate(x + Math.cos(a) * (r - 1.3), y + Math.sin(a) * (r - 1.3)); c.rotate(a);
-          c.fillRect(-1.1, -1.6, 2.2, 3.2); c.restore();
-        }
-        c.strokeStyle = '#26282E'; c.lineWidth = 1.2; c.beginPath(); c.arc(x, y, r - 3.4, 0, 6.2832); c.stroke();
-        // disk: po'lat, 8 ta gayka, acid markaz
-        c.fillStyle = lg(c, x - r, y - r, x + r, y + r, [[0, '#C9CFD6'], [0.5, '#7C8590'], [1, '#3E444C']]);
-        c.beginPath(); c.arc(x, y, r * 0.56, 0, 6.2832); c.fill();
-        c.fillStyle = '#2B2F36';
-        for (var k = 0; k < 8; k++) { var b = ang + k * 0.785; c.beginPath(); c.arc(x + Math.cos(b) * r * 0.36, y + Math.sin(b) * r * 0.36, 0.9, 0, 6.2832); c.fill(); }
-        c.fillStyle = '#D9FF3F'; c.beginPath(); c.arc(x, y, r * 0.16, 0, 6.2832); c.fill();
-        // protektor ustidagi qor
-        c.strokeStyle = 'rgba(244,248,253,.7)'; c.lineWidth = 1.4; c.beginPath(); c.arc(x, y, r - 0.7, -2.7, -1.7); c.stroke();
-      }
-      function snowCap(c, x0, x1, y, amp, seed) {
-        c.fillStyle = '#F4F8FD'; c.beginPath(); c.moveTo(x0, y + 1);
-        for (var x = x0; x <= x1; x += 3) c.lineTo(x, y - amp * (0.55 + 0.45 * Math.abs(Math.sin(x * 0.29 + seed))));
-        c.lineTo(x1, y + 1); c.closePath(); c.fill();
-      }
       function strobe(t, phase) {
-        // "ikki chaqnash": 0–60 ms yoniq, 60–120 o'chiq, 120–180 yoniq, keyin pauza (to'liq sikl 800 ms)
-        var m = ((t + phase) % 800);
-        return (m < 60 || (m > 120 && m < 180)) ? 1 : 0;
+        // LED mayoq "ikki chaqnash": 0–70 ms yoniq, 70–140 o'chiq, 140–210 yoniq, keyin pauza (sikl 900 ms)
+        var m = ((t + phase) % 900);
+        return (m < 70 || (m > 140 && m < 210)) ? 1 : 0;
       }
       function drawPlow(t) {
-        var P = plow; if (!P) return;
-        var c = cx, ang = P.dist / 15;
+        var P = plow, A = plowArt; if (!P || !A) return;
+        var c = cx, ang = P.dist / (18 * P.s);
         c.save();
-        c.translate(P.x, H);
-        c.scale(P.s, P.s);
-        // soya
-        c.fillStyle = 'rgba(0,0,0,.4)'; c.beginPath(); c.ellipse(120, -1, 122, 4.5, 0, 0, 6.2832); c.fill();
-
-        // g'ildiraklar (kuzov tebranmaydi — ular yerda)
-        wheel(c, 36, -15, 15, ang); wheel(c, 70, -15, 15, ang); wheel(c, 176, -15, 15, ang);
-
-        // ---- kuzov (tebranadi: orqa o'q atrofida burilish) ----
-        c.save();
-        c.translate(60, -28); c.rotate(P.th); c.translate(-60, 28);
-
-        // rama
-        c.fillStyle = '#16171B'; rr(c, 6, -42, 206, 14, 3); c.fill();
-        c.fillStyle = 'rgba(255,255,255,.06)'; c.fillRect(8, -41, 202, 1.5);
-        // qanotlar
-        c.fillStyle = '#0C0D10';
-        c.beginPath(); c.moveTo(16, -28); c.arc(36, -15, 20, Math.PI, 0); c.lineTo(50, -28); c.arc(70, -15, 20, Math.PI, 0); c.lineTo(92, -28); c.closePath(); c.fill();
-        c.beginPath(); c.moveTo(155, -28); c.arc(176, -15, 21, Math.PI, 0); c.lineTo(197, -28); c.closePath(); c.fill();
-
-        // tuz sepgich (orqada): bunker + aylanuvchi disk
-        c.fillStyle = '#1A1C21'; c.beginPath(); c.moveTo(-2, -52); c.lineTo(16, -52); c.lineTo(12, -32); c.lineTo(2, -32); c.closePath(); c.fill();
-        c.save(); c.translate(7, -27); c.scale(1, 0.32); c.rotate(P.spin);
-        c.fillStyle = '#4A505A'; c.beginPath(); c.arc(0, 0, 9, 0, 6.2832); c.fill();
-        c.strokeStyle = '#D9FF3F'; c.lineWidth = 1.6;
-        for (var f = 0; f < 4; f++) { c.rotate(1.5708); c.beginPath(); c.moveTo(0, 0); c.lineTo(8, 0); c.stroke(); }
+        c.translate(P.x, H); c.scale(P.s, P.s);
+        // soyalar
+        c.drawImage(A.sh, -8, -6, 342, 12);
+        c.drawImage(A.sh, 30, -4, 40, 8); c.drawImage(A.sh, 66, -4, 40, 8); c.drawImage(A.sh, 230, -4, 40, 8);
+        // kuzov (orqa o'q atrofida tebranadi)
+        function bodyT() { c.translate(68, -18); c.rotate(P.th); c.translate(-68, 18); }
+        c.save(); bodyT();
+        c.drawImage(A.body, -14, -150, 344, 160);
+        // tuz sepgich diski
+        c.save(); c.translate(2.5, -30); c.scale(1, 0.3); c.rotate(P.spin);
+        c.fillStyle = '#3e434b'; c.beginPath(); c.arc(0, 0, 8, 0, 6.2832); c.fill();
+        c.strokeStyle = '#9aa2ab'; c.lineWidth = 1.4;
+        for (var f = 0; f < 4; f++) { c.rotate(1.5708); c.beginPath(); c.moveTo(1, 0); c.lineTo(7.5, 0); c.stroke(); }
+        c.restore();
+        c.restore();
+        // g'ildiraklar
+        function wh(x, img) { c.save(); c.translate(x, -18); c.rotate(ang); c.drawImage(img, -19, -19, 38, 38); c.restore(); }
+        wh(50, A.wR); wh(86, A.wR); wh(250, A.wF);
+        c.save(); bodyT();
+        c.drawImage(A.front, -14, -150, 344, 160);
         c.restore();
 
-        // bunker-kuzov: mat qora, acid chiziq, logo
-        c.fillStyle = lg(c, 0, -98, 0, -42, [[0, '#24262B'], [0.5, '#141518'], [1, '#0B0B0E']]);
-        c.beginPath(); c.moveTo(10, -44); c.lineTo(6, -96); c.lineTo(134, -96); c.lineTo(132, -44); c.closePath(); c.fill();
-        c.fillStyle = 'rgba(255,255,255,.08)'; c.fillRect(7, -96, 127, 2);
-        c.strokeStyle = 'rgba(255,255,255,.05)'; c.lineWidth = 1;
-        for (var rb = 1; rb < 6; rb++) { c.beginPath(); c.moveTo(6 + rb * 21.3, -94); c.lineTo(8 + rb * 21, -46); c.stroke(); }
-        c.fillStyle = '#D9FF3F'; c.fillRect(8, -54, 124, 4);
-        // >_ promtchi
-        c.save();
-        c.translate(22, -64);
-        c.fillStyle = '#FCFBF7';
-        c.beginPath(); c.moveTo(0, -18); c.lineTo(5, -18); c.lineTo(14, -9); c.lineTo(5, 0); c.lineTo(0, 0); c.lineTo(9, -9); c.closePath(); c.fill();
-        c.fillStyle = '#D9FF3F'; c.fillRect(13, -3.5, 9, 3.5);
-        c.fillStyle = '#FCFBF7'; c.font = '20px ' + BRAND_FONT; c.textBaseline = 'alphabetic';
-        c.fillText('PROMTCHI', 27, 0);
-        c.restore();
-        // orqa qaytargichlar
-        for (var cv2 = 0; cv2 < 3; cv2++) { c.fillStyle = cv2 % 2 ? '#0B0B0E' : '#FF4B2E'; c.fillRect(6, -92 + cv2 * 6, 3, 6); }
-        snowCap(c, 6, 134, -96, 4.5, 1.3);
-
-        // kabina (cab-over)
-        c.fillStyle = lg(c, 0, -112, 0, -42, [[0, '#2A2C32'], [0.45, '#17181C'], [1, '#0B0B0E']]);
-        c.beginPath(); c.moveTo(140, -42); c.lineTo(140, -106); c.quadraticCurveTo(140, -112, 146, -112);
-        c.lineTo(192, -112); c.quadraticCurveTo(200, -112, 201, -104); c.lineTo(204, -60); c.quadraticCurveTo(205, -50, 208, -46); c.lineTo(208, -42); c.closePath(); c.fill();
-        // old oyna va yon oyna
-        c.fillStyle = lg(c, 150, -106, 204, -72, [[0, '#BFE0FF'], [0.45, '#5F95C6'], [1, '#22446A']]);
-        c.beginPath(); c.moveTo(150, -104); c.lineTo(194, -104); c.quadraticCurveTo(198, -104, 199, -99); c.lineTo(201, -76); c.lineTo(150, -76); c.closePath(); c.fill();
-        c.fillStyle = 'rgba(255,255,255,.28)';
-        c.beginPath(); c.moveTo(160, -104); c.lineTo(168, -104); c.lineTo(156, -76); c.lineTo(150, -76); c.lineTo(150, -86); c.closePath(); c.fill();
-        c.strokeStyle = '#0B0B0E'; c.lineWidth = 2.4; c.beginPath(); c.moveTo(176, -104); c.lineTo(176, -76); c.stroke();
-        // haydovchi
-        c.fillStyle = 'rgba(8,14,24,.6)'; c.beginPath(); c.arc(186, -91, 5.2, 0, 6.2832); c.fill(); rr(c, 179, -86, 15, 9, 3); c.fill();
-        // eshik, tutqich, zinapoya, oyna (ko'zgu)
-        c.strokeStyle = 'rgba(255,255,255,.1)'; c.lineWidth = 1; rr(c, 150, -72, 46, 28, 3); c.stroke();
-        c.fillStyle = '#D9FF3F'; c.fillRect(184, -64, 8, 2);
-        c.fillStyle = '#D9FF3F'; c.fillRect(144, -74, 60, 1.6);
-        c.fillStyle = '#2A2D33'; c.fillRect(150, -40, 22, 3); c.fillRect(150, -33, 22, 3);
-        c.strokeStyle = '#1A1C21'; c.lineWidth = 2; c.beginPath(); c.moveTo(200, -96); c.lineTo(210, -98); c.stroke();
-        c.fillStyle = '#1A1C21'; rr(c, 208, -104, 5, 13, 1.5); c.fill();
-        snowCap(c, 144, 196, -112, 3.6, 2.1);
-
-        // mayoq paneli (tomda): chap/o'ng navbatma-navbat ikki chaqnash
-        c.fillStyle = '#0E0F12'; rr(c, 150, -118, 42, 6, 2); c.fill();
-        var sL = strobe(t, 0), sR = strobe(t, 400);
-        c.fillStyle = sL ? '#FFD86B' : '#8A5A12'; rr(c, 152, -122, 16, 5, 2); c.fill();
-        c.fillStyle = sR ? '#FFD86B' : '#8A5A12'; rr(c, 174, -122, 16, 5, 2); c.fill();
-
-        // pichoq ramasi (itaruvchi qo'llar va gidravlika)
-        c.strokeStyle = '#1C1E23'; c.lineCap = 'round';
-        c.lineWidth = 7; c.beginPath(); c.moveTo(204, -34); c.lineTo(222, -26); c.stroke();
-        c.lineWidth = 4; c.beginPath(); c.moveTo(206, -48); c.lineTo(224, -44); c.stroke();
-        c.strokeStyle = '#9AA2AC'; c.lineWidth = 2; c.beginPath(); c.moveTo(210, -47); c.lineTo(219, -45); c.stroke();
-        // ko'tarilgan qo'shimcha faralar (pichoq ustidan nur)
-        c.strokeStyle = '#1C1E23'; c.lineWidth = 2; c.beginPath(); c.moveTo(204, -80); c.lineTo(214, -82); c.stroke();
-        c.fillStyle = '#1A1C21'; rr(c, 212, -88, 9, 9, 2); c.fill();
-        c.fillStyle = '#FFF3D2'; rr(c, 219, -86, 2.5, 5, 1); c.fill();
-
-        // pichoq (botiq moldboard), acid; pastida po'lat kesuvchi qirra
-        c.beginPath();
-        c.moveTo(218, -6); c.lineTo(222, -60);
-        c.quadraticCurveTo(232, -72, 244, -66);       // yuqori lab oldinga o'ralgan
-        c.quadraticCurveTo(228, -36, 240, -3);        // botiq old yuza
-        c.lineTo(218, -3); c.closePath();
-        c.fillStyle = lg(c, 218, -70, 244, -2, [[0, '#F2FF9A'], [0.35, '#D9FF3F'], [1, '#93B41C']]);
-        c.fill();
-        c.save(); c.clip();
-        for (var z = -2; z < 9; z++) { c.fillStyle = 'rgba(11,11,14,.9)'; c.beginPath(); c.moveTo(214 + z * 9, -70); c.lineTo(219 + z * 9, -70); c.lineTo(211 + z * 9, -56); c.lineTo(206 + z * 9, -56); c.closePath(); c.fill(); }
-        c.fillStyle = 'rgba(0,0,0,.18)'; c.fillRect(216, -50, 12, 48);
-        c.restore();
-        c.fillStyle = '#A3ABB5'; rr(c, 219, -7, 23, 5, 1); c.fill();
-        // pichoq yo'naltiruvchi bayroqchalari (real plow marker)
-        c.strokeStyle = '#2A2D33'; c.lineWidth = 1.2; c.beginPath(); c.moveTo(223, -62); c.lineTo(225, -102); c.stroke();
-        c.fillStyle = '#FF4B2E'; c.beginPath(); c.arc(225.2, -103, 2.2, 0, 6.2832); c.fill();
-        c.restore();   // kuzov tebranishi tugadi
-
-        // ---- val: pichoq oldida yuk hajmiga mos, yuzaga o'ralgan qor ----
+        // ---- val va pichoq bo'ylab o'ralayotgan qor ----
         if (P.B > 4) {
-          var hb = Math.min(60, Math.sqrt(P.B) / P.s * 0.95), lb = hb * 1.25;
-          c.fillStyle = lg(c, 0, -hb, 0, 0, [[0, '#FFFFFF'], [1, '#CFDCEB']]);
-          c.beginPath(); c.moveTo(232, -1);
-          c.quadraticCurveTo(230, -hb * 0.9, 238, -hb);
-          for (var bx2 = 0; bx2 <= 10; bx2++) {
-            var u2 = bx2 / 10, xx = 238 + lb * u2, yy = -hb * (1 - u2 * u2) - 2.2 * Math.sin(u2 * 9 + t * 0.006);
-            c.lineTo(xx, Math.min(-1, yy));
+          var hb = Math.min(48, Math.sqrt(P.B) / P.s * 0.9), lb = hb * 1.3, x0 = 318;
+          c.fillStyle = lg(c, 0, -hb, 0, 0, [[0, '#FFFFFF'], [0.7, '#E3EBF4'], [1, '#BFCDDD']]);
+          c.beginPath(); c.moveTo(x0 - 4, -1);
+          c.bezierCurveTo(x0 - 8, -hb * 0.6, x0 - 2, -hb, x0 + 6, -hb);
+          c.bezierCurveTo(x0 + lb * 0.45, -hb, x0 + lb * 0.7, -hb * 0.35, x0 + lb, -1);
+          c.closePath(); c.fill();
+          c.fillStyle = 'rgba(80,110,150,.16)';
+          c.beginPath(); c.moveTo(x0 + lb * 0.4, -1); c.bezierCurveTo(x0 + lb * 0.55, -hb * 0.5, x0 + lb * 0.75, -hb * 0.3, x0 + lb, -1); c.closePath(); c.fill();
+          if (P.v > 5) {
+            var ph = (t * 0.0022 * (P.v / P.v0)) % 1;
+            for (var k = 0; k < 6; k++) {
+              var u = (k / 6 + ph) % 1, rx = x0 - 2 + Math.sin(u * 3.0) * 6 + u * 10, ry = -Math.min(hb + 8, 50) * Math.sin(u * 1.9);
+              var rs = (9 + 7 * Math.sin(u * 3.14)) * Math.min(1, hb / 20);
+              c.globalAlpha = 0.55 * Math.sin(u * 3.14); c.drawImage(SPR_SOFT, rx - rs, ry - rs, rs * 2, rs * 2);
+            }
+            c.globalAlpha = 1;
           }
-          c.lineTo(238 + lb, -1); c.closePath(); c.fill();
-          c.strokeStyle = 'rgba(70,100,140,.25)'; c.lineWidth = 1; c.stroke();
         }
 
         // ---- yorug'lik (additive) ----
         c.globalCompositeOperation = 'lighter';
-        // ko'tarilgan fara nuri oldinga-pastga
-        c.fillStyle = lg(c, 221, 0, 470, 0, [[0, 'rgba(255,238,200,.34)'], [1, 'rgba(255,238,200,0)']]);
-        c.beginPath(); c.moveTo(221, -86); c.lineTo(480, -60); c.lineTo(480, -2); c.lineTo(221, -82); c.closePath(); c.fill();
-        c.globalAlpha = 0.9; c.drawImage(SPR_GLOW, 221 - 14, -84 - 14, 28, 28);
-        // mayoqlar
-        if (sL) { c.globalAlpha = 1; c.drawImage(SPR_GOLD, 160 - 40, -120 - 40, 80, 80); }
-        if (sR) { c.globalAlpha = 1; c.drawImage(SPR_GOLD, 182 - 40, -120 - 40, 80, 80); }
+        c.save(); bodyT();
+        c.save(); c.translate(292.5, -100); c.rotate(0.14); c.globalAlpha = 0.6; c.drawImage(A.beam, 0, -70); c.restore();
+        c.save(); c.translate(277.5, -52.5); c.rotate(0.08); c.globalAlpha = 0.35; c.drawImage(A.beam, 0, -70, 300, 140); c.restore();
+        c.globalAlpha = 0.95; c.drawImage(SPR_GLOW, 292.5 - 15, -100 - 15, 30, 30); c.drawImage(SPR_GLOW, 277.5 - 11, -52.5 - 11, 22, 22);
+        c.globalAlpha = 0.5; c.drawImage(SPR_GLOW, 2.7 - 9, -60 - 9, 18, 18);
+        var sL = strobe(t, 0), sR = strobe(t, 450);
+        c.globalAlpha = 1;
+        if (sL) { c.fillStyle = '#FFC94A'; c.fillRect(215, -137, 19, 5.4); c.drawImage(SPR_GOLD, 224 - 55, -134 - 55, 110, 110); }
+        if (sR) { c.fillStyle = '#FFC94A'; c.fillRect(236, -137, 19, 5.4); c.drawImage(SPR_GOLD, 246 - 55, -134 - 55, 110, 110); }
+        c.restore();
+        // yerdagi yorug'lik: fara dog'i va mayoqning sariq yorug'i
+        c.globalAlpha = 0.22; c.drawImage(SPR_GLOW, 360, -12, 240, 20);
+        if (sL || sR) { c.globalAlpha = 0.2; c.drawImage(SPR_GOLD, -40, -22, 420, 34); }
         c.globalAlpha = 1;
         c.globalCompositeOperation = 'source-over';
         c.restore();
