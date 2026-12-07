@@ -1088,8 +1088,9 @@
           var avg = pileAvg();
           if (plowForce || (t - plowEnd > 20000 && avg > maxPile * 0.42) || (t - plowEnd > 90000 && avg > maxPile * 0.12)) {
             plowForce = false;
-            var sc = W < 600 ? 0.46 : Math.max(0.6, Math.min(0.92, W / 1560));
-            plow = { x: -340 * sc, s: sc, v: 0, v0: W < 600 ? 85 : 130, dist: 0, B: 0, Bp: 0, bx: -1,
+            // o'lcham: desktop ~150–200 px uzunlik, mobil ~110 px (saytni to'sib qo'ymasin)
+            var sc = W < 600 ? 0.32 : Math.max(0.44, Math.min(0.58, W / 3300));
+            plow = { x: -340 * sc, s: sc, v: 0, v0: W < 600 ? 70 : 110, dist: 0, B: 0, Bp: 0, bx: -1,
                      th: 0, om: 0, puffT: 0, saltT: 0, kickT: 0, spin: 0, t0: t };
           }
           return;
