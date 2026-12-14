@@ -945,7 +945,7 @@ async def run_data_fixups(session: AsyncSession) -> None:
                     c["value"], c["url"] = "@promtchiadmin", "https://t.me/promtchiadmin"
                     changed = True
                 if c.get("icon") == "phone" and c.get("url") == "tel:+998900000000":
-                    c["value"], c["url"] = "+998 93 160 67 06", "tel:+998931606706"
+                    c["value"], c["url"] = "+998 99 366 76 66", "tel:+998993667666"
                     changed = True
             for s in data.get("socials", []):
                 if s.get("icon") == "telegram" and s.get("url") in (
@@ -1248,6 +1248,29 @@ async def run_data_fixups(session: AsyncSession) -> None:
             if changed:
                 flag_modified(content_row, "data")
         session.add(Setting(key="contact_phone_format_v1_done", value="1"))
+
+    # 20. Yangi aloqa raqami (2026-12-14): +998 93 160 67 06 -> +998 99 366 76 66.
+    #     Faqat ANIQ eski raqamni almashtiramiz (boshqa qiymatga tegmaymiz),
+    #     label va tartib saqlanadi. Bir martalik — keyingi admin tahriri
+    #     saqlanadi (marker).
+    phone_new_marker = await session.scalar(
+        select(Setting.value).where(Setting.key == "contact_phone_new_v1_done")
+    )
+    if phone_new_marker is None:
+        content_row = await session.get(Content, 1)
+        if content_row is not None:
+            data = content_row.data
+            changed = False
+            for c in data.get("contacts", []):
+                if c.get("icon") == "phone" and (
+                    c.get("url") == "tel:+998931606706"
+                    or c.get("value") in ("+998 93 160 67 06", "+998931606706")
+                ):
+                    c["value"], c["url"] = "+998 99 366 76 66", "tel:+998993667666"
+                    changed = True
+            if changed:
+                flag_modified(content_row, "data")
+        session.add(Setting(key="contact_phone_new_v1_done", value="1"))
 
     await session.commit()
 

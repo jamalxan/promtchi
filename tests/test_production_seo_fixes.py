@@ -89,7 +89,7 @@ def test_homepage_reflects_live_admin_contacts(admin_client):
         doc["contacts"] = [
             {"label": "Telegram", "value": "@promtchiadmin", "url": "https://t.me/promtchiadmin", "icon": "telegram"},
             {"label": "Email", "value": "hello@promtchi.uz", "url": "mailto:hello@promtchi.uz", "icon": "email"},
-            {"label": "Telefon", "value": "+998 93 160 67 06", "url": "tel:+998931606706", "icon": "phone"},
+            {"label": "Telefon", "value": "+998 99 366 76 66", "url": "tel:+998993667666", "icon": "phone"},
         ]
         doc["socials"] = [{"name": "Telegram", "url": "https://t.me/promtchiadmin", "icon": "telegram"}]
         admin_client.put("/api/admin/content", json=doc)
@@ -101,7 +101,7 @@ def test_default_content_seed_has_correct_contacts(client):
     from app.schemas import DEFAULT_CONTENT
 
     contacts = {c["icon"]: c for c in DEFAULT_CONTENT["contacts"]}
-    assert contacts["phone"]["url"] == "tel:+998931606706"
+    assert contacts["phone"]["url"] == "tel:+998993667666"
     assert contacts["telegram"]["url"] == "https://t.me/promtchiadmin"
 
 
@@ -131,7 +131,7 @@ def test_contact_accuracy_fixup_corrects_stale_db_value(client):
             row = await s.get(Content, 1)
             contacts = {c["icon"]: c for c in row.data["contacts"]}
             assert contacts["telegram"]["url"] == "https://t.me/promtchiadmin"
-            assert contacts["phone"]["url"] == "tel:+998931606706"
+            assert contacts["phone"]["url"] == "tel:+998993667666"
 
     asyncio.run(_run())
 
@@ -342,5 +342,39 @@ def test_faq_items_linked_dup_unlink_migration_leaves_unrelated_rows_untouched()
         # bu bazada haqiqiy no-op bo'lishi kerak — barcha service_key'lar
         # ("q10"/"q17" kabi haqiqiy "ai"/"crm" savollari qo'shilgan) saqlanadi
         assert after == before
+
+    asyncio.run(_run())
+
+
+def test_contact_phone_new_number_fixup_replaces_old_number(client):
+    """Production'da Content.contacts eski raqamda (+998 93 160 67 06) qolgan
+    bo'lsa, run_data_fixups (#20) uni yangi raqamga almashtirishi kerak;
+    boshqa kontaktlarga tegmasligi kerak."""
+
+    async def _run():
+        async with SessionLocal() as s:
+            row = await s.get(Content, 1)
+            row.data["contacts"] = [
+                {"label": "Telegram", "value": "@promtchiadmin", "url": "https://t.me/promtchiadmin", "icon": "telegram"},
+                {"label": "Telefon", "value": "+998 93 160 67 06", "url": "tel:+998931606706", "icon": "phone"},
+            ]
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(row, "data")
+            marker = await s.get(Setting, "contact_phone_new_v1_done")
+            if marker is not None:
+                await s.delete(marker)
+            await s.commit()
+
+        async with SessionLocal() as s:
+            await run_data_fixups(s)
+
+        async with SessionLocal() as s:
+            row = await s.get(Content, 1)
+            contacts = {c["icon"]: c for c in row.data["contacts"]}
+            assert contacts["phone"]["value"] == "+998 99 366 76 66"
+            assert contacts["phone"]["url"] == "tel:+998993667666"
+            assert contacts["phone"]["label"] == "Telefon"
+            assert contacts["telegram"]["url"] == "https://t.me/promtchiadmin"
+            assert await s.get(Setting, "contact_phone_new_v1_done") is not None
 
     asyncio.run(_run())
