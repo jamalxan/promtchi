@@ -17,8 +17,8 @@ ORG = {
     "telegram_url": "https://t.me/promtchiadmin",
     "instagram_url": "https://instagram.com/promtchiuz",
     "email": "hello@promtchi.uz",
-    "phone": "+998 93 160 67 06",
-    "phone_tel": "+998931606706",
+    "phone": "+998 99 366 76 66",
+    "phone_tel": "+998993667666",
     "logo": "https://promtchi.uz/static/logo.png",
 }
 
