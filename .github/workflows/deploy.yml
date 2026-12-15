@@ -12,6 +12,10 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      SERVER: ubuntu@52.58.174.201
+      # Serverning ochiq host kaliti (sir emas) — boshqa serverga ulanib qolmaslik uchun
+      SERVER_HOST_KEY: 52.58.174.201 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILr+44qc069bdlvnuJmqOUaeh3ek0ss2jlmK0y0BSdPw
     steps:
       - uses: actions/checkout@v4
 
@@ -19,13 +23,17 @@ jobs:
         env:
           SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
         run: |
-          install -m 600 /dev/null key.pem
+          # Kalit checkout'dan TASHQARIDA turadi: ilgari ish papkasida edi va
+          # rsync uni serverga ham ko'chirib qo'yardi.
+          KEY="$RUNNER_TEMP/deploy_key"
+          install -m 600 /dev/null "$KEY"
           # Windows'dan nusxalanganda kirib qolishi mumkin bo'lgan \r belgilarini
           # olib tashlaymiz va oxirida yangi qator borligini kafolatlaymiz
-          printf '%s' "$SERVER_SSH_KEY" | tr -d '\r' > key.pem
-          printf '\n' >> key.pem
+          printf '%s' "$SERVER_SSH_KEY" | tr -d '\r' > "$KEY"
+          printf '\n' >> "$KEY"
           # Kalit yaroqliligini deploy'dan oldin tekshirish
-          ssh-keygen -y -f key.pem > /dev/null || { echo "::error::SERVER_SSH_KEY secret'dagi kalit yaroqsiz — .pem faylni to'liq (BEGIN/END qatorlari bilan) qayta joylashtiring"; exit 1; }
+          ssh-keygen -y -f "$KEY" > /dev/null || { echo "::error::SERVER_SSH_KEY secret'dagi kalit yaroqsiz — kalit faylini to'liq (BEGIN/END qatorlari bilan) qayta joylashtiring"; exit 1; }
+          printf '%s\n' "$SERVER_HOST_KEY" > "$RUNNER_TEMP/known_hosts"
 
       - name: Kodni serverga yuklash (rsync)
         run: |
@@ -37,26 +45,33 @@ jobs:
           # edi. .gitignore'ga runtime papka qo'shsangiz, BU YERGA HAM
           # --exclude qo'shishni unutmang.
           rsync -az --delete \
-            -e "ssh -i key.pem -o StrictHostKeyChecking=no" \
+            -e "ssh -i $RUNNER_TEMP/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts" \
             --exclude '.git' \
             --exclude '.github' \
             --exclude '.env' \
             --exclude '.env.bak' \
             --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' \
             --exclude '.venv' \
+            --exclude '*.pem' \
             --exclude '__pycache__' \
             --exclude 'backups/' \
             --exclude '*.before-restore' \
             --exclude 'static/uploads/' \
-            ./ ubuntu@32.199.91.62:/home/ubuntu/promtchi/
+            ./ "$SERVER:/home/ubuntu/promtchi/"
 
       - name: Kutubxonalarni yangilash va xizmatni qayta ishga tushirish
         run: |
-          ssh -i key.pem -o StrictHostKeyChecking=no ubuntu@32.199.91.62 '
+          ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" "$SERVER" '
             set -e
             cd ~/promtchi
             .venv/bin/pip install -q -r requirements.txt
             sudo systemctl restart promtchi
-            sleep 3
-            curl -sf http://127.0.0.1:8000/api/health
+            for i in $(seq 1 15); do
+              sleep 2
+              curl -sf http://127.0.0.1:8000/api/health && exit 0
+            done
+            echo "Xizmat 30 soniyada javob bermadi" >&2
+            sudo journalctl -u promtchi -n 40 --no-pager -o cat >&2
+            exit 1
           '
